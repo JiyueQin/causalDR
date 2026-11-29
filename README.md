@@ -166,6 +166,8 @@ plot_estimates(fit2)
 
 - `trunc_model` and `PS_model`: models for the truncation time (`"Cox"` or `"pCox"` on the reversed time scale) and the propensity score (`"logit"` or `"gbm"`); the residual censoring distribution is estimated by Kaplan-Meier within each treatment group.
 
+For the truncation extension, `CIF3` is the joint CIF `P(T1 <= t1, T1 < T2 <= t2)`, the risk of the terminal event by `t2` (in `time_interest`) following the non-terminal event by `t1` (in `time1_interest`), under the Markov assumption. The earlier conditional version, the risk of the terminal event given the non-terminal event at `t1`, is available as `estimand = "CIF3_conditional"`; `estimand = "all"` gives `CIF1`, `CIF2` and `CIF3`.
+
 ```r
 sim = sim_data_trunc(n = 500)
 fit3 = causalAIPWtrunc(data = sim$dat, covars = c("Z1", "Z2"),

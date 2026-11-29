@@ -326,28 +326,58 @@ eval_S_D = function(S_D_fit, t_eval, A){
 
 #' Estimate the truncation distribution
 #'
-#' Estimates `G(t | A, Z)` by a (penalized) Cox model on the reversed time scale
-#' `s = tau0 - t`: `Q` is right truncated by `T`, so `tau0 - Q` is left truncated by
-#' `tau0 - T`, and the model is fitted to the data `(tau0 - X1, tau0 - Q]` among the
-#' subjects with `T` observed (`Delta = 1`), with IPCW weights `1/S_D(X1 - Q | A)`.
+#' Estimates `G(t | A, Z)` on the reversed time scale `s = tau0 - t`: `Q` is right
+#' truncated by `T`, so `tau0 - Q` is left truncated by `tau0 - T`, and the model is
+#' fitted to the data `(tau0 - X1, tau0 - Q]` among the subjects with `T` observed
+#' (`Delta = 1`), with IPCW weights `1/S_D(X1 - Q | A)`.
+#'
+#' The weights are needed because the risk set of `Q` at `q`, `{Q <= q < T}`, involves
+#' `T`, which is unknown for a subject censored before `q`. On the reversed time
+#' scale, censoring of `T` makes the entry time `tau0 - T` unknown, which the
+#' product-limit form cannot handle, and using `X1` in place of `T` is biased because
+#' `X1 = min(T, Q + D)` depends on `Q`. Since `D` is independent of `(Q, T)` given `A`,
+#' `E[Delta I(Q <= q < T)/S_D(T - Q | A) | Q, T, A] = I(Q <= q < T)`.
+#'
+#' With `model = 'Cox'`, `'Cox.quad'` or `'pCox'`, `G` follows a (penalized) Cox model
+#' in `(A, Z)` on the reversed time scale. With `model = 'KM'`, the covariates are
+#' ignored and `G(t | A)` is estimated within each treatment group by the IPCW
+#' product-limit estimator on the reversed time scale, i.e., Lynden-Bell's estimator
+#' for right-truncated data with inverse probability of censoring weights. This
+#' assumes `G(t | A, Z) = G(t | A)`.
 #'
 #' @param dat_train Data frame, cleaned data with at least the columns `Q`, `X1`, `A`,
 #'   `Delta` and the covariates in `Zs`.
 #' @param weights Nonnegative numeric vector of observation weights, one per row of
 #'   `dat_train`.
 #' @param S_D_fit List, a model fitted by `fit_S_D()`.
-#' @param Zs Character vector of covariate names.
-#' @param model Character scalar, `'Cox'`, `'Cox.quad'` or `'pCox'`.
+#' @param Zs Character vector of covariate names; not used for `model = 'KM'`.
+#' @param model Character scalar, `'Cox'`, `'Cox.quad'`, `'pCox'` or `'KM'`.
 #' @param tau0 Numeric scalar, the origin of the reversed time scale, larger than all
 #'   observed times.
 #' @param S_min Numeric scalar in `(0, 1)`, lower bound of `S_D` in the weights.
-#' @return A list, the model fitted by `fit_hazard()` on the reversed time scale, with
-#'   the additional element `tau0`.
+#' @return A list with the element `tau0`. For the Cox models, the model fitted by
+#'   `fit_hazard()` on the reversed time scale. For `model = 'KM'`, the elements
+#'   `model = 'KM'` and `KM`, a list over `a = 0, 1` with two numeric vectors of the
+#'   same length: the jump times on the reversed time scale (`time`), increasing, and
+#'   the Kaplan-Meier estimates of `P(tau0 - Q > s | a)` at these times (`surv`). An
+#'   arm without subjects has empty vectors, i.e., `G(t | a) = 1` for all `t`.
 #' @noRd
 fit_G = function(dat_train, weights, S_D_fit, Zs, model, tau0, S_min){
   idx = dat_train$Delta == 1
   dat = dat_train[idx, , drop = F]
   weights_G = weights[idx]/pmax(eval_S_D(S_D_fit, dat$X1 - dat$Q, dat$A), S_min)
+  if (model == 'KM') {
+    KM = map(0:1, function(a){
+      j = dat$A == a & weights_G > 0
+      if (!any(j)) return(list(time = numeric(0), surv = numeric(0)))
+      # timefix = FALSE: the reversed times tau0 - Q can differ only in the last bits,
+      # and are distinct truncation times that must not be merged
+      km = survival::survfit(Surv(tau0 - X1, tau0 - Q, rep(1, sum(j))) ~ 1,
+                             data = dat[j, ], weights = weights_G[j], timefix = F)
+      list(time = km$time, surv = km$surv)
+    })
+    return(list(model = 'KM', KM = KM, tau0 = tau0))
+  }
   G_fit = fit_hazard(dat, start = tau0 - dat$X1, stop = tau0 - dat$Q,
                      event = rep(1, nrow(dat)), weights = weights_G,
                      vars = c('A', Zs), model = model)
@@ -384,6 +414,8 @@ fit_G = function(dat_train, weights, S_D_fit, Zs, model, tau0, S_min){
 #' for `t < q_1` and the jump at `q_1` carries all the remaining mass, making `G` a
 #' proper CDF.
 #'
+#' For `model = 'KM'`, `eval_G_KM()` evaluates the Kaplan-Meier fits instead.
+#'
 #' @param G_fit List, a model fitted by `fit_G()`.
 #' @param dat_predict Data frame containing `A` and the covariates of `G_fit`.
 #' @param t_eval Numeric vector. If `on_grid = FALSE`, one time point per row of
@@ -396,17 +428,21 @@ fit_G = function(dat_train, weights, S_D_fit, Zs, model, tau0, S_min){
 #'   bounded below.
 #' @noRd
 eval_G = function(G_fit, dat_predict, t_eval, on_grid = F){
-  # truncation times q_j = tau0 - s_j, in increasing order, and the jumps dH0_j
-  q = rev(G_fit$tau0 - G_fit$base_cumhaz$time)
-  dH0 = rev(G_fit$base_cumhaz$jump)
-  H0_total = sum(dH0)
+  if (G_fit$model == 'KM') return(eval_G_KM(G_fit, dat_predict, t_eval, on_grid))
+  # reversed times s_j = tau0 - q_j, in increasing order, and the jumps dH0_j
+  s_jump = G_fit$base_cumhaz$time
+  dH0 = G_fit$base_cumhaz$jump
   exp_lp = exp(predict_lp(G_fit, dat_predict))
-  # H0_above_t = sum_{q_j > t} dH0_j for each t in t_eval: the baseline cumulative
-  # hazard over the truncation times strictly above t, i.e., H_0((tau0 - t)-) on the
-  # reversed time scale; cum_step() gives the sum over q_j <= t
-  H0_above_t = H0_total - cum_step(q, dH0, t_eval)
-  # G(t | A, Z) = exp{-exp(lp) H0_above_t}, and 0 below q_1
-  below_q1 = if (length(q) > 0) t_eval < q[1] else rep(F, length(t_eval))
+  # H0_above_t = sum_{q_j > t} dH0_j = sum_{s_j < s} dH0_j with s = tau0 - t, i.e.,
+  # H_0(s-); findInterval(left.open = TRUE) counts s_j < s. The comparison is made on
+  # the reversed scale, where s_j and tau0 - t are computed the same way:
+  # tau0 - (tau0 - Q) often differs from Q in the last bit, which would put the jump
+  # at Q on the wrong side of t = Q
+  s = G_fit$tau0 - t_eval
+  H0_above_t = c(0, cumsum(dH0))[findInterval(s, s_jump, left.open = T) + 1]
+  # G(t | A, Z) = exp{-exp(lp) H0_above_t}, and 0 below q_1, i.e., beyond the largest
+  # reversed time
+  below_q1 = if (length(s_jump) > 0) s > s_jump[length(s_jump)] else rep(F, length(t_eval))
   if (on_grid) {
     # every subject at every time point: n_pred x length(t_eval) matrix
     G = exp(-outer(exp_lp, H0_above_t))
@@ -416,6 +452,37 @@ eval_G = function(G_fit, dat_predict, t_eval, on_grid = F){
     # elementwise, avoiding the n_pred x m matrix of the grid version
     G = exp(-exp_lp*H0_above_t)
     G[below_q1] = 0
+  }
+  G
+}
+
+
+#' Evaluate the truncation distribution estimated within each treatment group
+#'
+#' Evaluates the IPCW Kaplan-Meier fits of `fit_G(model = 'KM')`. Since
+#' `{Q <= t} = {tau0 - Q >= tau0 - t}`, `G(t | a)` is the left limit of the
+#' reversed-time Kaplan-Meier curve of arm `a` at `s = tau0 - t`, as in `eval_S_D()`;
+#' this makes `G` right-continuous in `t`. As in `eval_G()`, `G` is 0 below the
+#' smallest truncation time `q_1` of the arm: the risk set at `q_1` contains only
+#' subjects with `Q = q_1`, so the curve drops to 0 at the largest reversed time.
+#'
+#' @inheritParams eval_G
+#' @param G_fit List, a model fitted by `fit_G()` with `model = 'KM'`.
+#' @return As for `eval_G()`, with `G(t | A)` in place of `G(t | A, Z)`.
+#' @noRd
+eval_G_KM = function(G_fit, dat_predict, t_eval, on_grid = F){
+  n_pred = nrow(dat_predict)
+  G = if (on_grid) matrix(0, n_pred, length(t_eval)) else numeric(n_pred)
+  for (a in 0:1) {
+    idx = dat_predict$A == a
+    if (!any(idx)) next
+    km = G_fit$KM[[a + 1]]
+    # evaluated on the reversed scale, where km$time and tau0 - t are computed the
+    # same way: tau0 - (tau0 - Q) often differs from Q in the last bit, which would
+    # put the jump at Q on the wrong side of t = Q
+    s = G_fit$tau0 - (if (on_grid) t_eval else t_eval[idx])
+    G_a = c(1, km$surv)[findInterval(s, km$time, left.open = T) + 1]
+    if (on_grid) G[idx, ] = rep(G_a, each = sum(idx)) else G[idx] = G_a
   }
   G
 }
@@ -526,8 +593,8 @@ predict_PS_trunc = function(PS_fit, dat_predict, Zs, model){
 #' @param Zs Character vector of covariate names.
 #' @param PS_model Character scalar, the model for `pi`: `'logit'`, `'logit.quad'`
 #'   or `'gbm'`.
-#' @param trunc_model Character scalar, the model for `G`: `'Cox'`, `'Cox.quad'`
-#'   or `'pCox'`.
+#' @param trunc_model Character scalar, the model for `G`: `'Cox'`, `'Cox.quad'`,
+#'   `'pCox'` or `'KM'` (within each treatment group, see `fit_G()`).
 #' @param time_model Character scalar, the model for the transition rates: `'Cox'`,
 #'   `'Cox.quad'` or `'pCox'`.
 #' @param S_min Numeric scalar in `(0, 1)`, lower bound of `S_D` in the weights and in
@@ -648,8 +715,8 @@ nuisance_trunc_fit_predict = function(dat_train, dat_predict, grid, weights_trai
 #' @param Zs Character vector of covariate names.
 #' @param PS_model Character scalar, the model for `pi`: `'logit'`, `'logit.quad'`
 #'   or `'gbm'`.
-#' @param trunc_model Character scalar, the model for `G`: `'Cox'`, `'Cox.quad'`
-#'   or `'pCox'`.
+#' @param trunc_model Character scalar, the model for `G`: `'Cox'`, `'Cox.quad'`,
+#'   `'pCox'` or `'KM'` (within each treatment group, see `fit_G()`).
 #' @param time_model Character scalar, the model for the transition rates: `'Cox'`,
 #'   `'Cox.quad'` or `'pCox'`.
 #' @param crossfit Logical scalar; whether to use cross-fitting.

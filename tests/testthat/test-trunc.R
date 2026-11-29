@@ -66,11 +66,14 @@ test_that('eval_G on a grid agrees with subject-specific evaluation', {
   expect_true(all(G_grid[, grid >= q1] > 0))
   dG = G_grid - cbind(0, G_grid[, -length(grid)])
   expect_equal(rowSums(dG), rep(1, nrow(dat)))
+  # G jumps exactly at the observed truncation times of the subjects with Delta = 1,
+  # which fails if the jump at Q is put on the wrong side of the grid point Q
+  expect_equal(which(colSums(dG) > 0), match(sort(unique(dat$Q[dat$Delta == 1])), grid))
 })
 
 test_that('eval_G puts the remaining mass at a point mass of Q at 0', {
   set.seed(3)
-  dat = sim_data_trunc(n = 200, Q_model = 'reverse_PH')$dat %>%
+  dat = sim_data_trunc(n = 200, Q_model = 'reverse_PH_point_mass')$dat %>%
     mutate(Delta = delta1 + (1 - delta1)*delta2)
   grid = sort(unique(c(dat$Q, dat$X1, dat$X2)))
   S_D_fit = fit_S_D(dat, rep(1, nrow(dat)))
@@ -81,6 +84,47 @@ test_that('eval_G puts the remaining mass at a point mass of Q at 0', {
   expect_equal(grid[1], 0)
   expect_true(all(G_grid[, 1] > 0))
   expect_equal(eval_G(G_fit, dat, rep(-1e-8, nrow(dat))), rep(0, nrow(dat)))
+})
+
+test_that('fit_G with model KM gives the Lynden-Bell estimator within each arm', {
+  # arm 0 without censoring: the risk sets {Q <= q < T} at q = 1.3, 0.7, 0.1 contain
+  # 3, 2 and 1 subjects, so G jumps by the factors 2/3, 1/2 and 0 going down from 1.3.
+  # tau0 - (tau0 - 0.7) > 0.7 in floating point, which would put the jump at 0.7 on
+  # the wrong side if G were evaluated on the original time scale
+  dat = data.frame(Q = c(0.1, 0.7, 1.3, 0.2, 0.5), X1 = c(3, 4, 4.6, 2, 3), A = c(0, 0, 0, 1, 1),
+                   Z1 = 0, delta1 = 0, delta2 = 1, Delta = 1) %>%
+    mutate(X2 = X1)
+  tau0 = 5.6
+  expect_gt(tau0 - (tau0 - 0.7), 0.7)
+  S_D_fit = fit_S_D(dat, rep(1, 5))
+  G_fit = fit_G(dat, rep(1, 5), S_D_fit, 'Z1', 'KM', tau0 = tau0, S_min = 0.05)
+  t = c(0, 0.1, 0.5, 0.7, 1, 1.3, 2)
+  expect_equal(eval_G(G_fit, dat[1, ], t, on_grid = T)[1, ], c(0, 1/3, 1/3, 2/3, 2/3, 1, 1))
+  # arm 1: risk sets of size 2 and 1 at q = 0.5 and 0.2
+  expect_equal(eval_G(G_fit, dat[4, ], c(0.1, 0.2, 0.3, 0.5), on_grid = T)[1, ],
+               c(0, 1/2, 1/2, 1))
+  expect_equal(eval_G(G_fit, dat, dat$Q), c(1/3, 2/3, 1, 1/2, 1))
+
+  # with censoring and weights: G depends on A only, the grid and subject-specific
+  # evaluations agree, and G is a CDF
+  set.seed(4)
+  dat = sim_data_trunc(n = 200)$dat %>%
+    mutate(Delta = delta1 + (1 - delta1)*delta2)
+  grid = sort(unique(c(dat$Q, dat$X1, dat$X2)))
+  weights = runif(nrow(dat), 0.5, 2)
+  S_D_fit = fit_S_D(dat, weights)
+  G_fit = fit_G(dat, weights, S_D_fit, c('Z1', 'Z2'), 'KM', tau0 = max(grid) + 1,
+                S_min = 0.05)
+  G_grid = eval_G(G_fit, dat, grid, on_grid = T)
+  for (a in 0:1){
+    rows = which(dat$A == a)
+    expect_equal(G_grid[rows, ], G_grid[rep(rows[1], length(rows)), ])
+  }
+  index_X1 = match(dat$X1, grid)
+  expect_equal(G_grid[cbind(seq_len(nrow(dat)), index_X1)], eval_G(G_fit, dat, dat$X1))
+  expect_true(all(G_grid >= 0 & G_grid <= 1))
+  expect_true(all(apply(G_grid, 1, diff) >= 0))
+  expect_equal(G_grid[, length(grid)], rep(1, nrow(dat)))
 })
 
 test_that('trunc_aug_cpp matches a brute-force evaluation of its definitions', {
@@ -133,12 +177,43 @@ test_that('trunc_aug_cpp matches a brute-force evaluation of its definitions', {
 test_that('CIF_from_dLambda computes the CIFs from the hazard jumps', {
   dL = cbind(c(0.1, 0.2), c(0.05, 0.1), c(0.3, 0.4))
   out = CIF_from_dLambda(list(dL, dL), grid_k = c(1, 2), time_interest = c(1, 2),
-                         time1_interest = 1, estimand = 'all', add_contrast = T)
+                         time1_interest = 1, estimand = c('all', 'CIF3_conditional'),
+                         add_contrast = T)
   S1 = exp(-0.15)
   expect_equal(out$est_CIF1_0, c(0.1, 0.1 + S1*0.2))
   expect_equal(out$est_CIF2_1, c(0.05, 0.05 + S1*0.1))
-  expect_equal(out$est_CIF3_0, c(0, 1 - exp(-0.4)))
+  expect_equal(out$est_CIF3_conditional_0, c(0, 1 - exp(-0.4)))
+  # joint CIF3(1, t2): dCIF1(1) = 0.1 times 1 - exp{Lambda3(1) - Lambda3(t2)}
+  expect_equal(out$est_CIF3_0, c(0, 0.1*(1 - exp(-0.4))))
   expect_equal(out$est_CIF1_diff, c(0, 0))
+  # 'all' gives CIF1, CIF2 and CIF3 only
+  out_all = CIF_from_dLambda(list(dL, dL), grid_k = c(1, 2), time_interest = c(1, 2),
+                             time1_interest = 1, estimand = 'all', add_contrast = F)
+  expect_named(out_all, c('time', paste0('est_CIF', rep(1:3, each = 2), '_', 0:1)))
+  # for t1 > t2, CIF3(t1, t2) equals CIF3(t2, t2)
+  out_t1 = CIF_from_dLambda(list(dL, dL), grid_k = c(1, 2), time_interest = c(1, 2),
+                            time1_interest = c(1, 2, 5), estimand = 'CIF3', add_contrast = F)
+  expect_equal(out_t1$est_CIF3_0.T1.3, c(out_t1$est_CIF3_0.T1.1[1], out_t1$est_CIF3_0.T1.2[2]))
+  # CIF3 is nondecreasing in t1 and at most CIF1(t1)
+  expect_true(all(out_t1$est_CIF3_0.T1.2 >= out_t1$est_CIF3_0.T1.1))
+  expect_true(all(out_t1$est_CIF3_0.T1.1 <= out$est_CIF1_0[1]))
+})
+
+test_that('CIF_from_dLambda caps the CIFs at 1 - CIF_epsilon', {
+  # a jump of 1.5 in Lambda2 gives CIF2 = 1.5 without the cap
+  dL = cbind(c(0, 0), c(1.5, 0), c(0, 50))
+  out = CIF_from_dLambda(list(dL, dL), grid_k = c(1, 2), time_interest = c(1, 2),
+                         time1_interest = 1, estimand = c('all', 'CIF3_conditional'),
+                         add_contrast = F, CIF_epsilon = 1e-6)
+  expect_equal(out$est_CIF2_0, c(1, 1) - 1e-6)
+  expect_equal(out$est_CIF3_conditional_1, c(0, 1 - 1e-6))
+  # no non-terminal events, so the joint CIF3 is 0
+  expect_equal(out$est_CIF3_1, c(0, 0))
+  expect_equal(out$est_CIF1_0, c(0, 0))
+  # the log-log transformation is finite, and also applied to CIF3_conditional
+  trans = transform_est(out)
+  expect_true(all(is.finite(trans$est_CIF2_0_trans)))
+  expect_true(all(is.finite(trans$est_CIF3_conditional_1_trans)))
 })
 
 test_that('causalAIPWtrunc returns valid estimates', {
@@ -167,6 +242,7 @@ test_that('causalAIPWtrunc rejects invalid input', {
   expect_error(run(mutate(dat, A = A + 1)), '0/1')
   expect_error(run(mutate(dat, Z1 = replace(Z1, 1, NA))), 'NA')
   expect_error(run(time_interest = -1), 'positive')
+  expect_error(run(CIF_epsilon = 1), 'CIF_epsilon')
   expect_error(causalAIPWtrunc(dat, covars = c('Z1', 'Z2'), n_boot = 0), 'non-terminal')
 })
 
@@ -230,6 +306,18 @@ test_that('the misspecified models use the squared covariates', {
   # other model names are still rejected
   expect_error(causalAIPWtrunc(sim, covars = c('Z1', 'Z2'), PS_model = 'logit.cube',
                                time1_interest = 1.5, n_boot = 0), 'PS_model')
+})
+
+test_that('causalAIPWtrunc runs with trunc_model KM, which is only a model for G', {
+  set.seed(9)
+  sim = sim_data_trunc(n = 200)$dat
+  fit = expect_no_error(causalAIPWtrunc(sim, covars = c('Z1', 'Z2'), trunc_model = 'KM',
+                                        time_interest = c(2, 3), time1_interest = 1.5,
+                                        add_IPW = TRUE, n_boot = 0))
+  CIF = as.matrix(fit$est[, -(1:2)])
+  expect_true(all(CIF >= 0 & CIF <= 1))
+  expect_error(causalAIPWtrunc(sim, covars = c('Z1', 'Z2'), time_model = 'KM',
+                               time1_interest = 1.5, n_boot = 0), 'time_model')
 })
 
 test_that('breslow handles event times that differ only beyond 15 digits', {

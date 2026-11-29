@@ -206,10 +206,17 @@ dLambda_trunc = function(data, grid, nuisance, a, kmax, weights, S_min, G_min){
 
 #' CIFs from the jumps of the cumulative transition rates
 #'
-#' Computes the CIFs of both arms, with `S(u) = exp{-Lambda_1(u) - Lambda_2(u)}`,
-#' `CIF_j(t) = sum_{u <= t} S(u-) dLambda_j(u)` for `j = 1, 2`, and
-#' `CIF_3(t | t1) = 1 - exp{Lambda_3(t1) - Lambda_3(t)}` for `t > t1` and 0
-#' otherwise. NA or negative jumps are set to 0.
+#' Computes the CIFs of both arms under the Markov assumption, with
+#' `S(u) = exp{-Lambda_1(u) - Lambda_2(u)}`,
+#' `CIF_j(t) = sum_{u <= t} S(u-) dLambda_j(u)` for `j = 1, 2`,
+#' the joint CIF
+#' `CIF_3(t1, t2) = P(T_1 <= t1, T_1 < T_2 <= t2)
+#'   = sum_{u <= min(t1, t2)} S(u-) dLambda_1(u) [1 - exp{Lambda_3(u) - Lambda_3(t2)}]`,
+#' with `t1` in `time1_interest` and `t2` in `time_interest` (for `t1 > t2`, it equals
+#' `CIF_3(t2, t2)`), and the conditional CIF
+#' `CIF_3_conditional(t | t1) = 1 - exp{Lambda_3(t1) - Lambda_3(t)}` for `t > t1` and 0
+#' otherwise. NA or negative jumps are set to 0, and the CIFs are capped at
+#' `1 - CIF_epsilon`.
 #'
 #' @param dLambda_ls List of length 2 over `a = 0, 1` of numeric matrices of jumps, each
 #'   with one row per time point in `grid_k` and 3 columns (`Lambda1`, `Lambda2`,
@@ -217,24 +224,28 @@ dLambda_trunc = function(data, grid, nuisance, a, kmax, weights, S_min, G_min){
 #' @param grid_k Numeric vector, sorted, the time points of the rows of the matrices
 #'   in `dLambda_ls`.
 #' @param time_interest Numeric vector of time points, sorted, at which to evaluate
-#'   the CIFs.
-#' @param time1_interest Numeric vector of non-terminal event times to condition on
-#'   for `CIF3`, or `NULL` if `CIF3` is not requested.
+#'   the CIFs (`t2` for `CIF3`).
+#' @param time1_interest Numeric vector of non-terminal event times, `t1` in `CIF3` and
+#'   the conditioning times in `CIF3_conditional`, or `NULL` if neither is requested.
 #' @param estimand Character vector, one or more of `'all'`, `'CIF1'`, `'CIF2'`,
+#'   `'CIF3'`, `'CIF3_conditional'`; `'all'` stands for `'CIF1'`, `'CIF2'` and
 #'   `'CIF3'`.
 #' @param add_contrast Logical scalar; if `TRUE`, also computes risk differences and
 #'   ratios.
+#' @param CIF_epsilon Numeric scalar in `[0, 1)`; the CIFs are capped at
+#'   `1 - CIF_epsilon`, see `causalAIPWtrunc()`.
 #' @return A data frame as described in `assemble_CIF()`.
 #' @noRd
 CIF_from_dLambda = function(dLambda_ls, grid_k, time_interest, time1_interest,
-                            estimand, add_contrast){
-  if (any(estimand == 'all')) estimand = c('CIF1', 'CIF2', 'CIF3')
+                            estimand, add_contrast, CIF_epsilon = 1e-6){
+  estimand = expand_estimand(estimand)
   pos = findInterval(time_interest, grid_k)
   value_at = function(x, p) c(0, x)[p + 1]
 
   # arm_est: list over a = 0, 1, each a list with, on grid_k, the cumulative
-  # transition rates Lambda (a matrix with columns Lambda1, Lambda2, Lambda3) and
-  # the CIFs CIF1 and CIF2 (vectors); CIF3 is computed from Lambda[, 3] below
+  # transition rates Lambda (a matrix with columns Lambda1, Lambda2, Lambda3), the
+  # jumps dCIF1 = S(u-) dLambda1(u) of CIF1, and the CIFs CIF1 and CIF2 (vectors);
+  # CIF3 and CIF3_conditional are computed from dCIF1 and Lambda[, 3] below
   arm_est = map(dLambda_ls, function(dLambda_a){
     # negative or undefined jumps (e.g., 0/0 beyond the last event) are set to 0
     dLambda_a[is.na(dLambda_a) | dLambda_a < 0] = 0
@@ -242,23 +253,66 @@ CIF_from_dLambda = function(dLambda_ls, grid_k, time_interest, time1_interest,
     if (!is.matrix(Lambda_a)) Lambda_a = matrix(Lambda_a, nrow = 1)
     S = exp(-Lambda_a[, 1] - Lambda_a[, 2])
     S_minus = c(1, S[-length(S)])
+    dCIF1 = S_minus*dLambda_a[, 1]
     list(Lambda = Lambda_a,
-         CIF1 = cumsum(S_minus*dLambda_a[, 1]),
+         dCIF1 = dCIF1,
+         CIF1 = cumsum(dCIF1),
          CIF2 = cumsum(S_minus*dLambda_a[, 2]))
   })
 
+  # CIF1 and CIF2 can exceed 1 when the estimated jumps are large, since a jump dLambda
+  # adds S(u-) dLambda to the CIFs while S drops by only S(u-) {1 - exp(-dLambda)}.
+  # They are capped below 1 so that the log-log transformation of transform_est() is
+  # defined; CIF3 and CIF3_conditional are capped as well, CIF3 for the same reason
+  # (it is at most CIF1) and CIF3_conditional for an infinite Lambda3(t) - Lambda3(t1).
+  cap = function(x) pmin(x, 1 - CIF_epsilon)
+
   # evaluate the step functions CIF1 and CIF2 on grid_k at time_interest:
   # CIF1[[a + 1]] is CIF1^a(time_interest), and similarly for CIF2
-  CIF1 = map(arm_est, ~value_at(.x$CIF1, pos))
-  CIF2 = map(arm_est, ~value_at(.x$CIF2, pos))
-  CIF3 = map(time1_interest, function(t1){
+  CIF1 = map(arm_est, ~cap(value_at(.x$CIF1, pos)))
+  CIF2 = map(arm_est, ~cap(value_at(.x$CIF2, pos)))
+  # joint CIF3^a(t1, t2) = sum_{u <= min(t1, t2)} dCIF1(u) [1 - exp{Lambda3(u) -
+  # Lambda3(t2)}], one element per t1 in time1_interest, each a list over a = 0, 1 of
+  # the values at t2 in time_interest
+  CIF3 = if ('CIF3' %in% estimand) map(time1_interest, function(t1){
+    map(arm_est, function(x){
+      Lambda3 = x$Lambda[, 3]
+      cap(map_dbl(seq_along(time_interest), function(i){
+        k1 = findInterval(min(t1, time_interest[i]), grid_k)
+        if (k1 == 0) return(0)
+        sum(x$dCIF1[1:k1]*(1 - exp(Lambda3[1:k1] - value_at(Lambda3, pos[i]))))
+      }))
+    })
+  }) else list()
+  # conditional CIF3_conditional^a(t | t1) = 1 - exp{Lambda3(t1) - Lambda3(t)}, t > t1
+  CIF3_conditional = if ('CIF3_conditional' %in% estimand) map(time1_interest, function(t1){
     pos1 = findInterval(t1, grid_k)
     map(arm_est, function(x){
       Lambda3 = x$Lambda[, 3]
-      ifelse(time_interest <= t1, 0, 1 - exp(value_at(Lambda3, pos1) - value_at(Lambda3, pos)))
+      cap(ifelse(time_interest <= t1, 0, 1 - exp(value_at(Lambda3, pos1) - value_at(Lambda3, pos))))
     })
-  })
-  assemble_CIF(time_interest, estimand, add_contrast, CIF1, CIF2, CIF3)
+  }) else list()
+  assemble_CIF(time_interest, estimand, add_contrast, CIF1, CIF2, CIF3, CIF3_conditional)
+}
+
+
+#' Expand and check the requested estimands
+#'
+#' `'all'` stands for `'CIF1'`, `'CIF2'` and `'CIF3'`; `'CIF3_conditional'` is
+#' computed only when requested explicitly.
+#'
+#' @param estimand Character vector, one or more of `'all'`, `'CIF1'`, `'CIF2'`,
+#'   `'CIF3'`, `'CIF3_conditional'`.
+#' @return Character vector of the requested estimands without `'all'`.
+#' @noRd
+expand_estimand = function(estimand){
+  choices = c('all', 'CIF1', 'CIF2', 'CIF3', 'CIF3_conditional')
+  if (any(!estimand %in% choices)) {
+    stop('The estimand should be one or some of the following: ',
+         paste(choices, collapse = ', '))
+  }
+  if (any(estimand == 'all')) estimand = union(c('CIF1', 'CIF2', 'CIF3'), setdiff(estimand, 'all'))
+  estimand
 }
 
 
@@ -270,7 +324,7 @@ CIF_from_dLambda = function(dLambda_ls, grid_k, time_interest, time1_interest,
 #' @param time_interest Numeric vector of time points at which the CIFs are
 #'   evaluated.
 #' @param estimand Character vector, one or more of `'all'`, `'CIF1'`, `'CIF2'`,
-#'   `'CIF3'`.
+#'   `'CIF3'`, `'CIF3_conditional'`.
 #' @param add_contrast Logical scalar; if `TRUE`, also reports risk differences and
 #'   ratios.
 #' @param CIF1 List of length 2 over `a = 0, 1` of numeric vectors with one value
@@ -279,16 +333,19 @@ CIF_from_dLambda = function(dLambda_ls, grid_k, time_interest, time1_interest,
 #'   `CIF2^a`.
 #' @param CIF3 List of length `length(time1_interest)`, with one element per time
 #'   point `t1` in `time1_interest`, each a list of length 2 over `a = 0, 1` as in
-#'   `CIF1`, the estimates of `CIF3^a(t | t1)`; of length 0 if `CIF3` is not
-#'   requested.
+#'   `CIF1`, the estimates of the joint `CIF3^a(t1, t2)` at `t2` in `time_interest`;
+#'   of length 0 if `CIF3` is not requested.
+#' @param CIF3_conditional List as in `CIF3`, the estimates of the conditional
+#'   `CIF3_conditional^a(t | t1)`; of length 0 if `CIF3_conditional` is not requested.
 #' @return A data frame with one row per time point in `time_interest` and columns
 #'   `time` and `est_<name>_0`, `est_<name>_1` (and `est_<name>_diff`,
 #'   `est_<name>_ratio` if `add_contrast = TRUE`) for each `name` in `estimand`,
-#'   where the `CIF3` columns have the suffix `.T1.l` for the `l`-th time point in
-#'   `time1_interest` if there are several.
+#'   where the `CIF3` and `CIF3_conditional` columns have the suffix `.T1.l` for the
+#'   `l`-th time point in `time1_interest` if there are several.
 #' @noRd
-assemble_CIF = function(time_interest, estimand, add_contrast, CIF1, CIF2, CIF3){
-  if (any(estimand == 'all')) estimand = c('CIF1', 'CIF2', 'CIF3')
+assemble_CIF = function(time_interest, estimand, add_contrast, CIF1, CIF2, CIF3,
+                        CIF3_conditional = list()){
+  estimand = expand_estimand(estimand)
   out = data.frame(time = time_interest)
   # add the columns est_<name>_0 and est_<name>_1 (and est_<name>_diff and
   # est_<name>_ratio), each followed by suffix, from est_by_arm, a list over
@@ -307,13 +364,18 @@ assemble_CIF = function(time_interest, estimand, add_contrast, CIF1, CIF2, CIF3)
   }
   if ('CIF1' %in% estimand) out = add_est(out, 'CIF1', CIF1)
   if ('CIF2' %in% estimand) out = add_est(out, 'CIF2', CIF2)
-  if ('CIF3' %in% estimand) {
-    # one set of CIF3 columns per conditioning time t1, with the suffix .T1.l for
-    # the l-th one if there are several
-    for (l in seq_along(CIF3)){
-      suffix = if (length(CIF3) == 1) '' else paste0('.T1.', l)
-      out = add_est(out, 'CIF3', CIF3[[l]], suffix)
+  # one set of CIF3 (or CIF3_conditional) columns per time point t1, with the suffix
+  # .T1.l for the l-th one if there are several
+  add_by_t1 = function(out, name, est_by_t1){
+    for (l in seq_along(est_by_t1)){
+      suffix = if (length(est_by_t1) == 1) '' else paste0('.T1.', l)
+      out = add_est(out, name, est_by_t1[[l]], suffix)
     }
+    out
+  }
+  if ('CIF3' %in% estimand) out = add_by_t1(out, 'CIF3', CIF3)
+  if ('CIF3_conditional' %in% estimand) {
+    out = add_by_t1(out, 'CIF3_conditional', CIF3_conditional)
   }
   out
 }
@@ -329,13 +391,17 @@ assemble_CIF = function(time_interest, estimand, add_contrast, CIF1, CIF2, CIF3)
 #'
 #' With \eqn{N} subjects in the full data, the estimators are the empirical probabilities
 #' \deqn{\widehat{\mathrm{CIF}}_1^a(t) = N^{-1}\sum_i 1(T_{1i}^a \le t), \quad
-#'       \widehat{\mathrm{CIF}}_2^a(t) = N^{-1}\sum_i 1(T_{1i}^a = \infty, T_{2i}^a \le t),}
-#' and, under the marginal Markov assumption,
-#' \eqn{\widehat{\mathrm{CIF}}_3^a(t \mid t_1) = 1 - \exp\{\hat\Lambda_3^a(t_1) - \hat\Lambda_3^a(t)\}}
+#'       \widehat{\mathrm{CIF}}_2^a(t) = N^{-1}\sum_i 1(T_{1i}^a = \infty, T_{2i}^a \le t).}
+#' Under the marginal Markov assumption, the joint CIF
+#' \eqn{\mathrm{CIF}_3^a(t_1, t_2) = P(T_1^a \le t_1, T_1^a < T_2^a \le t_2)} is estimated by
+#' \deqn{\widehat{\mathrm{CIF}}_3^a(t_1, t_2) = N^{-1}\sum_i 1\{T_{1i}^a \le \min(t_1, t_2)\}
+#'       [1 - \exp\{\hat\Lambda_3^a(T_{1i}^a) - \hat\Lambda_3^a(t_2)\}],}
+#' and the conditional CIF by
+#' \eqn{\widehat{\mathrm{CIF}}_{3,\mathrm{conditional}}^a(t \mid t_1) = 1 - \exp\{\hat\Lambda_3^a(t_1) - \hat\Lambda_3^a(t)\}}
 #' for \eqn{t > t_1} (and 0 otherwise), where \eqn{\hat\Lambda_3^a} is the Nelson-Aalen
 #' estimator with at-risk indicator \eqn{1(T_1^a < u \le T_2^a)}, i.e., the solution of the
-#' full data estimating equation for \eqn{\Lambda_3^a}. This is the same functional of
-#' \eqn{\Lambda_3^a} as in \code{\link{causalAIPWtrunc}}.
+#' full data estimating equation for \eqn{\Lambda_3^a}. These are the same functionals of
+#' \eqn{(\mathrm{CIF}_1^a, \Lambda_3^a)} as in \code{\link{causalAIPWtrunc}}.
 #'
 #' @param data A data.frame with the potential outcomes, one row per subject in the full
 #'   data. The non-terminal event time is \code{Inf} if the terminal event occurs first.
@@ -348,11 +414,13 @@ assemble_CIF = function(time_interest, estimand, add_contrast, CIF1, CIF2, CIF3)
 #' @param T2_1 Character scalar giving the column name of the potential terminal event
 #'   time under \eqn{a = 1}.
 #' @param estimand Character vector, one or more of \code{"all"}, \code{"CIF1"},
-#'   \code{"CIF2"}, \code{"CIF3"}.
+#'   \code{"CIF2"}, \code{"CIF3"}, \code{"CIF3_conditional"}; \code{"all"} stands for
+#'   \code{"CIF1"}, \code{"CIF2"} and \code{"CIF3"}.
 #' @param time_interest Numeric vector of time points at which to evaluate the
-#'   estimands; nonpositive values are dropped.
-#' @param time1_interest Numeric vector of non-terminal event times to condition on.
-#'   Required for \code{"CIF3"}.
+#'   estimands (\eqn{t_2} for \code{"CIF3"}); nonpositive values are dropped.
+#' @param time1_interest Numeric vector of non-terminal event times, \eqn{t_1} for
+#'   \code{"CIF3"} and the conditioning times for \code{"CIF3_conditional"}. Required
+#'   for both.
 #' @param add_contrast Logical scalar; if \code{TRUE}, also reports risk differences
 #'   and ratios.
 #' @param name Optional character scalar, the method label; if given, it is added as
@@ -378,16 +446,15 @@ full_data_est_trunc = function(data, T1_0 = 'T1_0', T2_0 = 'T2_0',
   if (any(!vars %in% names(data))) {
     stop('Columns not found in data: ', paste(setdiff(vars, names(data)), collapse = ', '))
   }
-  if (any(!estimand %in% c('all', 'CIF1', 'CIF2', 'CIF3'))) {
-    stop('The estimand should be one or some of the following: all, CIF1, CIF2, CIF3')
-  }
-  if (any(estimand == 'all')) estimand = c('CIF1', 'CIF2', 'CIF3')
-  if (is.null(time1_interest) && 'CIF3' %in% estimand) {
-    stop('Please specify time to non-terminal event to condition on!')
+  estimand = expand_estimand(estimand)
+  need_t1 = any(c('CIF3', 'CIF3_conditional') %in% estimand)
+  if (is.null(time1_interest) && need_t1) {
+    stop('Please specify time to non-terminal event (time1_interest) for CIF3!')
   }
   time_interest = sort(time_interest[time_interest > 0])
   if (length(time_interest) == 0) stop('time_interest should contain positive time points!')
-  time1_interest = if ('CIF3' %in% estimand) sort(time1_interest) else NULL
+  time1_interest = if (need_t1) sort(time1_interest) else NULL
+  N = nrow(data)
 
   arm_est = map(list(vars[1:2], vars[3:4]), function(v){
     T1 = data[[v[1]]]
@@ -408,15 +475,27 @@ full_data_est_trunc = function(data, T1_0 = 'T1_0', T2_0 = 'T2_0',
     Lambda3 = c(0, cumsum(n_event3/at_risk))
     list(CIF1 = map_dbl(time_interest, ~mean(has_T1 & T1 <= .x)),
          CIF2 = map_dbl(time_interest, ~mean(!has_T1 & T2 <= .x)),
+         T1 = T1[has_T1],
          Lambda3 = function(x) Lambda3[findInterval(x, time3) + 1])
   })
 
   CIF1 = map(arm_est, ~.x$CIF1)
   CIF2 = map(arm_est, ~.x$CIF2)
-  CIF3 = map(time1_interest, function(t1){
+  # joint CIF3: the empirical CIF1 puts mass 1/N at each finite T1, so
+  # CIF3^a(t1, t2) = N^{-1} sum_{T1 <= min(t1, t2)} [1 - exp{Lambda3(T1) - Lambda3(t2)}]
+  CIF3 = if ('CIF3' %in% estimand) map(time1_interest, function(t1){
+    map(arm_est, function(x){
+      map_dbl(time_interest, function(t2){
+        u = x$T1[x$T1 <= min(t1, t2)]
+        sum(1 - exp(x$Lambda3(u) - x$Lambda3(t2)))/N
+      })
+    })
+  }) else list()
+  CIF3_conditional = if ('CIF3_conditional' %in% estimand) map(time1_interest, function(t1){
     map(arm_est, ~ifelse(time_interest <= t1, 0, 1 - exp(.x$Lambda3(t1) - .x$Lambda3(time_interest))))
-  })
-  out = assemble_CIF(time_interest, estimand, add_contrast, CIF1, CIF2, CIF3)
+  }) else list()
+  out = assemble_CIF(time_interest, estimand, add_contrast, CIF1, CIF2, CIF3,
+                     CIF3_conditional)
   if (!is.null(name)) out = cbind(method = name, out)
   out
 }
@@ -465,13 +544,13 @@ check_trunc_data = function(data){
 #' @param data Data frame, cleaned data, with the columns `Delta` and `status` added.
 #' @param Zs Character vector of covariate names in `data`, i.e., `Z1, ..., Zp`.
 #' @param estimand Character vector, one or more of `'all'`, `'CIF1'`, `'CIF2'`,
-#'   `'CIF3'`.
+#'   `'CIF3'`, `'CIF3_conditional'`.
 #' @param time_interest Numeric vector of positive time points, sorted, or `NULL` for
 #'   all observed time points.
 #' @param time1_interest Numeric vector of non-terminal event times, sorted, or `NULL`
-#'   if `CIF3` is not requested.
+#'   if neither `CIF3` nor `CIF3_conditional` is requested.
 #' @param PS_model Character scalar, `'logit'`, `'logit.quad'` or `'gbm'`.
-#' @param trunc_model Character scalar, `'Cox'`, `'Cox.quad'` or `'pCox'`.
+#' @param trunc_model Character scalar, `'Cox'`, `'Cox.quad'`, `'pCox'` or `'KM'`.
 #' @param time_model Character scalar, `'Cox'`, `'Cox.quad'` or `'pCox'`.
 #' @param crossfit Logical scalar; if `TRUE`, the nuisance models are cross-fitted. The
 #'   option `crossfit = 'auto'` of `causalAIPWtrunc()` is converted to a logical
@@ -484,6 +563,7 @@ check_trunc_data = function(data){
 #' @param PS_min Numeric scalar in `[0, 0.5)`.
 #' @param S_min Numeric scalar in `(0, 1)`.
 #' @param G_min Numeric scalar in `(0, 1)`.
+#' @param CIF_epsilon Numeric scalar in `[0, 1)`.
 #' @param add_IPW Logical scalar.
 #' @param add_naive_est Logical scalar.
 #' @param name Character vector of length 2, the labels of the AIPW-trunc and IPW
@@ -506,7 +586,7 @@ check_trunc_data = function(data){
 causalAIPWtrunc_est = function(data, Zs, estimand, time_interest, time1_interest,
                                PS_model, trunc_model, time_model,
                                crossfit, k, weights, shuffle,
-                               PS_min, S_min, G_min,
+                               PS_min, S_min, G_min, CIF_epsilon,
                                add_IPW, add_naive_est, name,
                                add_trans, silent, add_contrast){
   start_time = Sys.time()
@@ -532,7 +612,7 @@ causalAIPWtrunc_est = function(data, Zs, estimand, time_interest, time1_interest
       warning('Method name: ', label, ', NA estimates of dLambda have occurred! Please check!')
     }
     out = CIF_from_dLambda(dLambda_ls, grid[1:kmax], time_interest, time1_interest,
-                           estimand, add_contrast)
+                           estimand, add_contrast, CIF_epsilon)
     if (add_trans) out = transform_est(out)
     cbind(method = label, out)
   }) %>% bind_rows()
@@ -571,7 +651,10 @@ causalAIPWtrunc_est = function(data, Zs, estimand, time_interest, time1_interest
 #' by a Cox model among subjects with \code{delta1 = 1}, with entry time \code{X1}, exit
 #' time \code{X2} and \eqn{T_1} as an additional covariate; \eqn{S_D} by Kaplan-Meier
 #' within each treatment group; \eqn{G} by a Cox model on the reversed time scale with
-#' weights \eqn{\Delta / S_D(X_1 - Q \mid A)}; and the propensity score by regressing
+#' inverse probability of censoring weights \eqn{\Delta / S_D(X_1 - Q \mid A)}, or, with
+#' \code{trunc_model = "KM"}, by the product-limit estimator on the reversed time scale
+#' with the same weights within each treatment group (Lynden-Bell's estimator for
+#' right-truncated data, weighted for censoring); and the propensity score by regressing
 #' \eqn{A} on \eqn{Z} (model \code{PS_model}) with weights
 #' \eqn{\Delta / \{G(X_1 \mid A, Z) S_D(X_1 - Q \mid A)\}}, where \eqn{\Delta} indicates that
 #' \eqn{T = \min(T_1, T_2)} is observed. With cross-fitting, all nuisance models of the
@@ -581,9 +664,16 @@ causalAIPWtrunc_est = function(data, Zs, estimand, time_interest, time1_interest
 #' \itemize{
 #'   \item \code{"CIF1"}: risk of the non-terminal event,
 #'   \item \code{"CIF2"}: risk of the terminal event without the non-terminal event,
-#'   \item \code{"CIF3"}: risk of the terminal event given the non-terminal event at
-#'         \code{time1_interest}, under the marginal Markov assumption,
-#'   \item \code{"all"}: all of the above.
+#'   \item \code{"CIF3"}: the joint CIF
+#'         \eqn{\mathrm{CIF}_3^a(t_1, t_2) = P(T_1^a \le t_1, T_1^a < T_2^a \le t_2)}, the
+#'         risk of the terminal event by \eqn{t_2} following the non-terminal event by
+#'         \eqn{t_1}, with \eqn{t_1} in \code{time1_interest} and \eqn{t_2} in
+#'         \code{time_interest} (for \eqn{t_1 > t_2} it equals
+#'         \eqn{\mathrm{CIF}_3^a(t_2, t_2)}), under the marginal Markov assumption,
+#'   \item \code{"CIF3_conditional"}: risk of the terminal event by \eqn{t} in
+#'         \code{time_interest} given the non-terminal event at \code{time1_interest},
+#'         under the marginal Markov assumption,
+#'   \item \code{"all"}: \code{"CIF1"}, \code{"CIF2"} and \code{"CIF3"}.
 #' }
 #'
 #' @param data A data.frame containing the variables specified by \code{Q}, \code{X1},
@@ -602,23 +692,28 @@ causalAIPWtrunc_est = function(data, Zs, estimand, time_interest, time1_interest
 #' @param covars Character vector of baseline covariate column names used in the
 #'   nuisance models.
 #' @param estimand Character vector, one or more of \code{"all"}, \code{"CIF1"},
-#'   \code{"CIF2"}, \code{"CIF3"}.
+#'   \code{"CIF2"}, \code{"CIF3"}, \code{"CIF3_conditional"}.
 #' @param time_interest Optional numeric vector of time points at which to evaluate the
-#'   estimands; nonpositive values are dropped. If \code{NULL}, all unique observed
-#'   time points are used.
-#' @param time1_interest Numeric vector of non-terminal event times to condition on.
-#'   Required for \code{"CIF3"}.
+#'   estimands (\eqn{t_2} for \code{"CIF3"}); nonpositive values are dropped. If
+#'   \code{NULL}, all unique observed time points are used.
+#' @param time1_interest Numeric vector of non-terminal event times, \eqn{t_1} for
+#'   \code{"CIF3"} and the conditioning times for \code{"CIF3_conditional"}. Required
+#'   for both.
 #' @param PS_model Character scalar, the propensity score model: \code{"logit"}
 #'   (weighted logistic regression), \code{"logit.quad"} (weighted logistic regression
 #'   on the squared covariates, a misspecified model for simulations) or \code{"gbm"}
 #'   (weighted gradient boosting).
 #' @param trunc_model Character scalar, the model for the truncation distribution
 #'   \eqn{G}: \code{"Cox"}, \code{"Cox.quad"} (Cox regression on the squared
-#'   covariates, a misspecified model for simulations) or \code{"pCox"} (L2-penalized
+#'   covariates, a misspecified model for simulations), \code{"pCox"} (L2-penalized
 #'   Cox regression with natural spline basis functions of the continuous covariates,
-#'   tuned by cross-validation).
+#'   tuned by cross-validation) or \code{"KM"} (the inverse probability of censoring
+#'   weighted product-limit estimator on the reversed time scale within each treatment
+#'   group, which ignores the covariates, i.e., assumes
+#'   \eqn{G(t \mid A, Z) = G(t \mid A)}).
 #' @param time_model Character scalar, the model for the cumulative transition rates:
-#'   \code{"Cox"}, \code{"Cox.quad"} or \code{"pCox"}, as for \code{trunc_model}. In
+#'   \code{"Cox"}, \code{"Cox.quad"} or \code{"pCox"}, described under
+#'   \code{trunc_model}. In
 #'   \code{"Cox.quad"}, the non-terminal event time in the model for
 #'   \eqn{\Lambda_3} enters linearly.
 #' @param k Integer scalar, the number of folds for cross-fitting, between 2 and
@@ -635,6 +730,11 @@ causalAIPWtrunc_est = function(data, Zs, estimand, time_interest, time1_interest
 #'   \eqn{S(t \mid A, Z)} in denominators.
 #' @param G_min Numeric scalar in \eqn{(0, 1)}, lower bound for \eqn{G(t \mid A, Z)} in
 #'   denominators.
+#' @param CIF_epsilon Numeric scalar in \eqn{[0, 1)}; the CIF estimates are capped at
+#'   \code{1 - CIF_epsilon}. Without positivity, large estimated jumps of
+#'   \eqn{\Lambda_1} or \eqn{\Lambda_2} can give estimates of \eqn{\mathrm{CIF}_1} or
+#'   \eqn{\mathrm{CIF}_2} above 1; the cap keeps the estimates below 1, where the
+#'   log-log transformation of the bootstrap confidence intervals is defined.
 #' @param add_IPW Logical scalar; if \code{TRUE}, also reports the IPW estimators.
 #' @param add_naive_est Logical scalar; if \code{TRUE}, also reports the naive
 #'   Nelson-Aalen estimators with left-truncated risk sets.
@@ -689,6 +789,7 @@ causalAIPWtrunc = function(data, Q = 'Q', X1 = 'X1', X2 = 'X2',
                            PS_model = 'logit', trunc_model = 'Cox', time_model = 'Cox',
                            k = 5, crossfit = 'auto', weights = NULL, shuffle = T,
                            PS_min = 0.1, S_min = 0.05, G_min = 0.01,
+                           CIF_epsilon = 1e-6,
                            add_IPW = F, add_naive_est = F,
                            n_boot = 100, boot_raw = F, alpha = 0.05,
                            seed = NULL, name = NULL, CI_raw = F, silent = T,
@@ -701,13 +802,11 @@ causalAIPWtrunc = function(data, Q = 'Q', X1 = 'X1', X2 = 'X2',
     }
   }
   check_option(PS_model, 'PS_model', c('logit', 'logit.quad', 'gbm'))
-  check_option(trunc_model, 'trunc_model', c('Cox', 'Cox.quad', 'pCox'))
+  check_option(trunc_model, 'trunc_model', c('Cox', 'Cox.quad', 'pCox', 'KM'))
   check_option(time_model, 'time_model', c('Cox', 'Cox.quad', 'pCox'))
-  if (any(!estimand %in% c('all', 'CIF1', 'CIF2', 'CIF3'))) {
-    stop('The estimand should be one or some of the following: all, CIF1, CIF2, CIF3')
-  }
-  if (is.null(time1_interest) && any(estimand %in% c('all', 'CIF3'))) {
-    stop('Please specify time to non-terminal event to condition on!')
+  estimand = expand_estimand(estimand)
+  if (is.null(time1_interest) && any(c('CIF3', 'CIF3_conditional') %in% estimand)) {
+    stop('Please specify time to non-terminal event (time1_interest) for CIF3!')
   }
   vars = c(Q, X1, X2, delta1, delta2, treatment, covars)
   if (any(!vars %in% names(data))) {
@@ -717,6 +816,9 @@ causalAIPWtrunc = function(data, Q = 'Q', X1 = 'X1', X2 = 'X2',
   if (is.null(weights)) weights = rep(1, n)
   if (length(weights) != n || anyNA(weights) || any(weights < 0)) {
     stop('weights should be a nonnegative vector with one entry per row of data!')
+  }
+  if (length(CIF_epsilon) != 1 || is.na(CIF_epsilon) || CIF_epsilon < 0 || CIF_epsilon >= 1) {
+    stop('CIF_epsilon should be a number in [0, 1)!')
   }
   if (crossfit == 'auto') crossfit = any(c(PS_model, trunc_model, time_model) %in% c('gbm', 'pCox'))
   if (crossfit && (length(k) != 1 || k < 2 || k > n)) stop('k should be an integer between 2 and nrow(data)!')
@@ -749,7 +851,8 @@ causalAIPWtrunc = function(data, Q = 'Q', X1 = 'X1', X2 = 'X2',
     causalAIPWtrunc_est(dat, Zs, estimand, time_interest, time1_interest,
                         PS_model, trunc_model, time_model,
                         crossfit, k, dat_weights, shuffle, PS_min, S_min, G_min,
-                        add_IPW, add_naive_est, name, add_trans, silent, add_contrast)
+                        CIF_epsilon, add_IPW, add_naive_est, name, add_trans, silent,
+                        add_contrast)
   }
   fit = est_fun(data, weights)
   est = fit$est

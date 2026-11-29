@@ -26,6 +26,7 @@ causalAIPWtrunc(
   PS_min = 0.1,
   S_min = 0.05,
   G_min = 0.01,
+  CIF_epsilon = 1e-06,
   add_IPW = F,
   add_naive_est = F,
   n_boot = 100,
@@ -65,14 +66,15 @@ terminal event is observed at \code{X2}.}
 nuisance models.}
 
 \item{estimand}{Character vector, one or more of \code{"all"}, \code{"CIF1"},
-\code{"CIF2"}, \code{"CIF3"}.}
+\code{"CIF2"}, \code{"CIF3"}, \code{"CIF3_conditional"}.}
 
 \item{time_interest}{Optional numeric vector of time points at which to evaluate the
-estimands; nonpositive values are dropped. If \code{NULL}, all unique observed
-time points are used.}
+estimands (\eqn{t_2} for \code{"CIF3"}); nonpositive values are dropped. If
+\code{NULL}, all unique observed time points are used.}
 
-\item{time1_interest}{Numeric vector of non-terminal event times to condition on.
-Required for \code{"CIF3"}.}
+\item{time1_interest}{Numeric vector of non-terminal event times, \eqn{t_1} for
+\code{"CIF3"} and the conditioning times for \code{"CIF3_conditional"}. Required
+for both.}
 
 \item{PS_model}{Character scalar, the propensity score model: \code{"logit"}
 (weighted logistic regression), \code{"logit.quad"} (weighted logistic regression
@@ -81,12 +83,16 @@ on the squared covariates, a misspecified model for simulations) or \code{"gbm"}
 
 \item{trunc_model}{Character scalar, the model for the truncation distribution
 \eqn{G}: \code{"Cox"}, \code{"Cox.quad"} (Cox regression on the squared
-covariates, a misspecified model for simulations) or \code{"pCox"} (L2-penalized
+covariates, a misspecified model for simulations), \code{"pCox"} (L2-penalized
 Cox regression with natural spline basis functions of the continuous covariates,
-tuned by cross-validation).}
+tuned by cross-validation) or \code{"KM"} (the inverse probability of censoring
+weighted product-limit estimator on the reversed time scale within each treatment
+group, which ignores the covariates, i.e., assumes
+\eqn{G(t \mid A, Z) = G(t \mid A)}).}
 
 \item{time_model}{Character scalar, the model for the cumulative transition rates:
-\code{"Cox"}, \code{"Cox.quad"} or \code{"pCox"}, as for \code{trunc_model}. In
+\code{"Cox"}, \code{"Cox.quad"} or \code{"pCox"}, described under
+\code{trunc_model}. In
 \code{"Cox.quad"}, the non-terminal event time in the model for
 \eqn{\Lambda_3} enters linearly.}
 
@@ -110,6 +116,12 @@ scores are clipped to \code{[PS_min, 1 - PS_min]}.}
 
 \item{G_min}{Numeric scalar in \eqn{(0, 1)}, lower bound for \eqn{G(t \mid A, Z)} in
 denominators.}
+
+\item{CIF_epsilon}{Numeric scalar in \eqn{[0, 1)}; the CIF estimates are capped at
+\code{1 - CIF_epsilon}. Without positivity, large estimated jumps of
+\eqn{\Lambda_1} or \eqn{\Lambda_2} can give estimates of \eqn{\mathrm{CIF}_1} or
+\eqn{\mathrm{CIF}_2} above 1; the cap keeps the estimates below 1, where the
+log-log transformation of the bootstrap confidence intervals is defined.}
 
 \item{add_IPW}{Logical scalar; if \code{TRUE}, also reports the IPW estimators.}
 
@@ -179,7 +191,10 @@ models with left-truncated risk sets \eqn{(Q, X_1]}; \eqn{\Lambda_3(t \mid t_1, 
 by a Cox model among subjects with \code{delta1 = 1}, with entry time \code{X1}, exit
 time \code{X2} and \eqn{T_1} as an additional covariate; \eqn{S_D} by Kaplan-Meier
 within each treatment group; \eqn{G} by a Cox model on the reversed time scale with
-weights \eqn{\Delta / S_D(X_1 - Q \mid A)}; and the propensity score by regressing
+inverse probability of censoring weights \eqn{\Delta / S_D(X_1 - Q \mid A)}, or, with
+\code{trunc_model = "KM"}, by the product-limit estimator on the reversed time scale
+with the same weights within each treatment group (Lynden-Bell's estimator for
+right-truncated data, weighted for censoring); and the propensity score by regressing
 \eqn{A} on \eqn{Z} (model \code{PS_model}) with weights
 \eqn{\Delta / \{G(X_1 \mid A, Z) S_D(X_1 - Q \mid A)\}}, where \eqn{\Delta} indicates that
 \eqn{T = \min(T_1, T_2)} is observed. With cross-fitting, all nuisance models of the
@@ -189,9 +204,16 @@ Supported estimands are
 \itemize{
 \item \code{"CIF1"}: risk of the non-terminal event,
 \item \code{"CIF2"}: risk of the terminal event without the non-terminal event,
-\item \code{"CIF3"}: risk of the terminal event given the non-terminal event at
-\code{time1_interest}, under the marginal Markov assumption,
-\item \code{"all"}: all of the above.
+\item \code{"CIF3"}: the joint CIF
+\eqn{\mathrm{CIF}_3^a(t_1, t_2) = P(T_1^a \le t_1, T_1^a < T_2^a \le t_2)}, the
+risk of the terminal event by \eqn{t_2} following the non-terminal event by
+\eqn{t_1}, with \eqn{t_1} in \code{time1_interest} and \eqn{t_2} in
+\code{time_interest} (for \eqn{t_1 > t_2} it equals
+\eqn{\mathrm{CIF}_3^a(t_2, t_2)}), under the marginal Markov assumption,
+\item \code{"CIF3_conditional"}: risk of the terminal event by \eqn{t} in
+\code{time_interest} given the non-terminal event at \code{time1_interest},
+under the marginal Markov assumption,
+\item \code{"all"}: \code{"CIF1"}, \code{"CIF2"} and \code{"CIF3"}.
 }
 }
 \examples{

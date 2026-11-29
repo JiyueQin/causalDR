@@ -9,12 +9,13 @@ sim_data_trunc(
   alpha = c(0, 1.5, -1.5),
   Lambda0 = list(function(t) 0.2 * t, function(t) 0.3 * t),
   Lambda0_inv = list(function(u) u/0.2, function(u) u/0.3),
-  Q_model = "uniform",
+  Q_model = "reverse_PH_uniform",
   eta = NULL,
   p0 = 0.2,
   q_max = NULL,
   gamma = c(log(0.1), 0.3),
-  T_min = NULL
+  T_min = NULL,
+  Z_bound = Inf
 )
 }
 \arguments{
@@ -29,27 +30,34 @@ sim_data_trunc(
 \item{Lambda0_inv}{List of two vectorized functions, the inverses of the functions
 in \code{Lambda0}.}
 
-\item{Q_model}{Character scalar, \code{"uniform"} (default) or \code{"reverse_PH"}.}
+\item{Q_model}{Character scalar, \code{"reverse_PH_uniform"} (default) or
+\code{"reverse_PH_point_mass"}.}
 
 \item{eta}{Numeric vector, the coefficients of the truncation model:
-\eqn{(\eta_0, \eta_1, \eta_2, \eta_3)} for \code{"uniform"}, multiplying
+\eqn{(\eta_0, \eta_1, \eta_2, \eta_3)} for \code{"reverse_PH_uniform"}, multiplying
 \eqn{(1, Z_1, Z_2, A)}, and \eqn{(\eta_1, \eta_2, \eta_3)} for
-\code{"reverse_PH"}, multiplying \eqn{(Z_1, Z_2, A)}. If \code{NULL}, the default
-of the chosen \code{Q_model} is used.}
+\code{"reverse_PH_point_mass"}, multiplying \eqn{(Z_1, Z_2, A)}. If \code{NULL},
+the default of the chosen \code{Q_model} is used.}
 
 \item{p0}{Numeric scalar in \eqn{[0, 1)}, the point mass at 0 of \eqn{G_0} for
-\code{"reverse_PH"}; ignored for \code{"uniform"}.}
+\code{"reverse_PH_point_mass"}; ignored for \code{"reverse_PH_uniform"}.}
 
 \item{q_max}{Positive numeric scalar, the upper limit of the support of \eqn{Q}; if
-\code{NULL}, 5 for \code{"uniform"} and 2 for \code{"reverse_PH"}.}
+\code{NULL}, 5 for \code{"reverse_PH_uniform"} and 2 for
+\code{"reverse_PH_point_mass"}.}
 
 \item{gamma}{Numeric vector of length 2, the coefficients
 \eqn{(\gamma_0, \gamma_1)} of the residual censoring model.}
 
 \item{T_min}{Nonnegative numeric scalar, the location shift of the event times, so
 that \eqn{T_1, T_2 \ge T_{\min}} and the transition hazards are 0 on
-\eqn{[0, T_{\min})}; if \code{NULL}, 1 for \code{"uniform"} and 0 for
-\code{"reverse_PH"}.}
+\eqn{[0, T_{\min})}; if \code{NULL}, 1 for \code{"reverse_PH_uniform"} and 0 for
+\code{"reverse_PH_point_mass"}.}
+
+\item{Z_bound}{Positive numeric scalar, the bound \eqn{c} of the covariate noise
+\eqn{\epsilon_j}, a standard normal truncated to \eqn{[-c, c]}. The default
+\code{Inf} leaves it untruncated and generates the same data as earlier versions
+of this function.}
 }
 \value{
 A list with components
@@ -73,8 +81,10 @@ Generates semi-competing risks data subject to covariate-dependent left truncati
 and right censoring, adapted from Zhang et al. (2024). In the population before
 truncation:
 \itemize{
-\item \eqn{U_1, U_2 \sim U(0, 1)} and \eqn{Z_j = U_1 + U_2 + \epsilon_j},
-\eqn{\epsilon_j \sim N(-1, 1)}, \eqn{j = 1, 2};
+\item \eqn{U_1, U_2 \sim U(0, 1)} and \eqn{Z_j = U_1 + U_2 - 1 + \epsilon_j},
+\eqn{j = 1, 2}, where \eqn{\epsilon_j \sim N(0, 1)}, truncated to
+\eqn{[-c, c]} with \eqn{c} = \code{Z_bound}, so that
+\eqn{|Z_j| \le 1 + c};
 \item \eqn{A \sim} Bernoulli with \eqn{\mathrm{logit}\{P(A = 1 \mid Z)\} = (1, Z_1, Z_2)^\top \alpha};
 \item with probability 1/2, \eqn{T_1^a = \infty} and
 \eqn{T_2^a = T_{\min} + \Lambda_0^{a,-1}\{-\log(U_1)/2\}}; otherwise
@@ -87,27 +97,37 @@ Subjects are retained if \eqn{Q < T = \min(T_1, T_2)}. The residual censoring ti
 \eqn{D \mid A \sim \mathrm{Exp}\{\exp(\gamma_0 + \gamma_1 A)\}}, and \eqn{C = Q + D}.
 }
 \details{
-Two truncation models are available.
+Two truncation models are available. Both are proportional reverse-hazards models,
+\eqn{G(q \mid A, Z) = P(Q \le q \mid A, Z) = G_0(q)^{\exp(\eta^\top W)}} on
+\eqn{[0, q_{\max}]}, so that the Cox model on the reversed time scale used by
+\code{\link{causalAIPWtrunc}} is correctly specified; they differ in the baseline
+\eqn{G_0}.
 \itemize{
-\item \code{Q_model = "uniform"} (default): the design of Wang et al., with
-\eqn{G(q \mid A, Z) = P(Q \le q \mid A, Z) = (q / q_{\max})^{\exp(\eta_0 + \eta_1 Z_1 + \eta_2 Z_2 + \eta_3 A)}}
-on \eqn{[0, q_{\max}]}, i.e., \eqn{q_{\max} - Q} follows a proportional hazards model
-with the baseline hazard of the uniform distribution on \eqn{[0, q_{\max}]}. Then
-\eqn{Q} is continuous and the Cox model on the reversed time scale used by
-\code{\link{causalAIPWtrunc}} is correctly specified. Since there is no point mass at
-0, positivity requires \code{T_min > 0}, which gives
-\eqn{G(T \mid A, Z) \ge (T_{\min} / q_{\max})^{\exp(\eta_0 + \eta_1 Z_1 + \eta_2 Z_2 + \eta_3 A)}}.
+\item \code{Q_model = "reverse_PH_uniform"} (default): the design of Wang et al.,
+with the uniform baseline \eqn{G_0(q) = q / q_{\max}} and
+\eqn{W = (1, Z_1, Z_2, A)}, i.e., \eqn{q_{\max} - Q} follows a proportional hazards
+model with the baseline hazard of the uniform distribution on \eqn{[0, q_{\max}]}.
+Then \eqn{Q} is continuous. Since there is no point mass at 0, positivity requires
+\code{T_min > 0}, which gives
+\eqn{G(T \mid A, Z) \ge (T_{\min} / q_{\max})^{\exp(\eta^\top W)}}.
 The defaults follow Wang et al.: \eqn{\eta = (-0.6, 0.4, 0.2, 0.6)},
 \eqn{q_{\max} = 5} and \eqn{T_{\min} = 1}.
-\item \code{Q_model = "reverse_PH"}:
-\eqn{G(q \mid A, Z) = G_0(q)^{\exp(\eta_1 Z_1 + \eta_2 Z_2 + \eta_3 A)}}
-with \eqn{G_0(q) = p_0 + (1 - p_0) q / q_{\max}} on \eqn{[0, q_{\max}]}, i.e., a point
-mass at 0 and proportional reverse-time hazards. The point mass ensures
-\eqn{G(T \mid A, Z) \ge p_0^{\exp(\eta_1 Z_1 + \eta_2 Z_2 + \eta_3 A)} > 0}, so no shift of
-the event times is needed. The defaults are \eqn{\eta = (0.3, -0.3, 0.3)},
+\item \code{Q_model = "reverse_PH_point_mass"}: the baseline
+\eqn{G_0(q) = p_0 + (1 - p_0) q / q_{\max}}, with a point mass \eqn{p_0} at 0, and
+\eqn{W = (Z_1, Z_2, A)}. The point mass ensures
+\eqn{G(T \mid A, Z) \ge p_0^{\exp(\eta^\top W)} > 0}, so no shift of the event
+times is needed. The defaults are \eqn{\eta = (0.3, -0.3, 0.3)},
 \eqn{p_0 = 0.2}, \eqn{q_{\max} = 2} and \eqn{T_{\min} = 0}, which reproduce the data
 generated by earlier versions of this function.
 }
+The earlier names \code{"uniform"} and \code{"reverse_PH"} are still accepted, with a
+deprecation warning.
+
+Bounding the covariates (a finite \code{Z_bound}) strengthens positivity: it bounds
+the linear predictors of the propensity score and truncation models, and hence
+\eqn{P(A = 1 \mid Z)} away from 0 and 1 and \eqn{G(T_{\min} \mid A, Z)} away from 0.
+The event times depend only on \eqn{(U_1, U_2)}, so the true values of the estimands
+below do not depend on \code{Z_bound}.
 
 The true values of the estimands are available in closed form: for \eqn{t \ge T_{\min}},
 \eqn{\mathrm{CIF}_1^a(t) = \mathrm{CIF}_2^a(t) = [1 - \exp\{-2\Lambda_0^a(t - T_{\min})\}]/2}
@@ -123,6 +143,6 @@ head(sim$dat_full)
 sim$prop_truncated
 
 # point mass of the truncation time at 0, without shifting the event times
-sim = sim_data_trunc(n = 300, Q_model = 'reverse_PH')
+sim = sim_data_trunc(n = 300, Q_model = 'reverse_PH_point_mass')
 mean(sim$dat$Q == 0)
 }
