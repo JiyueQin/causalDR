@@ -34,11 +34,17 @@
 #'   denominators.
 #' @param G_min Numeric scalar in `(0, 1)`, lower bound of `G(t | A, Z)` in
 #'   denominators.
+#' @param trunc_aug Logical scalar; if `FALSE`, the `AIPW` element drops the
+#'   augmentation for truncation (the terms with `m1`-`m4`, i.e., `m1` and `m2` in `W`
+#'   and `W3`, and `V3`), keeping the IPW terms and the augmentation for treatment
+#'   `(1 - 1(A = a)/pi_a(Z))/G(X1 | A, Z)`: AIPTW with inverse truncation weights, which
+#'   is not robust to a misspecified `G`.
 #' @return A list with elements `AIPW`, `IPW` and `naive`, each a `kmax x 3` numeric
 #'   matrix of jumps (columns: `Lambda1`, `Lambda2`, `Lambda3`). A jump may be `NaN`
 #'   where its denominator is 0, e.g., beyond the last event.
 #' @noRd
-dLambda_trunc = function(data, grid, nuisance, a, kmax, weights, S_min, G_min){
+dLambda_trunc = function(data, grid, nuisance, a, kmax, weights, S_min, G_min,
+                         trunc_aug = TRUE){
   n = nrow(data)
   m = length(grid)
   # target time indices: grid[1:kmax] are the grid points up to the largest time of
@@ -107,6 +113,11 @@ dLambda_trunc = function(data, grid, nuisance, a, kmax, weights, S_min, G_min){
   # length n (it does not depend on t)
   m2 = (1 - at_index(S_obs, index_Q))/SG_Q -
     (at_index(CF, index_X1) - at_index(CF, index_Q))
+  # without the augmentation for truncation, m1 and m2 are dropped (and V3 below)
+  if (!trunc_aug) {
+    m1[] = 0
+    m2[] = 0
+  }
 
   # treatment weights 1(A = a)/pi_a(Z)
   pi_a = if (a == 1) nuisance$PS else 1 - nuisance$PS
@@ -173,7 +184,7 @@ dLambda_trunc = function(data, grid, nuisance, a, kmax, weights, S_min, G_min){
     Delta3 = Delta*(1 - (1 - data$delta2)*(index_X2 <= index3_matrix))
     omega3 = IPTW_a/(G_X1*nuisance$S_D_t[, k3, drop = F])
     S_D_X3tilde = nuisance$S_D_X3tilde[, k3, drop = F]
-    V3 = IPTW_a*Delta3/S_D_X3tilde
+    V3 = IPTW_a*Delta3/S_D_X3tilde*trunc_aug
     W3 = Delta3/S_D_X3tilde*(IPTW_a*m1[, k3, drop = F] + (1 - IPTW_a)*invG_plus_m2)
 
     num3_IPW = colSums(weights*omega3*dN3)
@@ -194,7 +205,8 @@ dLambda_trunc = function(data, grid, nuisance, a, kmax, weights, S_min, G_min){
 
   # for each method, a kmax x 3 matrix of the jumps dLambda_j^a(t) at grid[1:kmax],
   # columns j = 1, 2, 3: AIPW is the AIPW-trunc estimator (numerators and
-  # denominators with the augmentation terms), IPW drops the augmentation terms,
+  # denominators with the augmentation terms; with trunc_aug = FALSE, only the
+  # augmentation for treatment), IPW drops the augmentation terms,
   # and naive is the Nelson-Aalen estimator with left-truncated risk sets
   list(AIPW = cbind(dLambda1 = num1_AIPW/den_AIPW, dLambda2 = num2_AIPW/den_AIPW,
                     dLambda3 = dLambda3_AIPW),
@@ -566,6 +578,7 @@ check_trunc_data = function(data){
 #' @param CIF_epsilon Numeric scalar in `[0, 1)`.
 #' @param add_IPW Logical scalar.
 #' @param add_naive_est Logical scalar.
+#' @param trunc_aug Logical scalar, see `dLambda_trunc()`.
 #' @param name Character vector of length 2, the labels of the AIPW-trunc and IPW
 #'   methods.
 #' @param add_trans Logical scalar; if `TRUE`, also returns the transformed estimates
@@ -588,7 +601,7 @@ causalAIPWtrunc_est = function(data, Zs, estimand, time_interest, time1_interest
                                crossfit, k, weights, shuffle,
                                PS_min, S_min, G_min, CIF_epsilon,
                                add_IPW, add_naive_est, name,
-                               add_trans, silent, add_contrast){
+                               add_trans, silent, add_contrast, trunc_aug = TRUE){
   start_time = Sys.time()
   grid = sort(unique(c(data$Q, data$X1, data$X2)))
   if (is.null(time_interest)) time_interest = grid[grid > 0]
@@ -602,7 +615,7 @@ causalAIPWtrunc_est = function(data, Zs, estimand, time_interest, time1_interest
 
   # list over a = 0, 1, each a list over the methods of kmax x 3 matrices of jumps
   dLambda_by_arm = map(0:1, ~dLambda_trunc(data, grid, nuisance, .x, kmax, weights,
-                                           S_min, G_min))
+                                           S_min, G_min, trunc_aug))
   methods = c('AIPW', if (add_IPW) 'IPW', if (add_naive_est) 'naive')
   labels = c(name[1], if (add_IPW) name[2], if (add_naive_est) 'naive')
 
@@ -735,6 +748,13 @@ causalAIPWtrunc_est = function(data, Zs, estimand, time_interest, time1_interest
 #'   \eqn{\Lambda_1} or \eqn{\Lambda_2} can give estimates of \eqn{\mathrm{CIF}_1} or
 #'   \eqn{\mathrm{CIF}_2} above 1; the cap keeps the estimates below 1, where the
 #'   log-log transformation of the bootstrap confidence intervals is defined.
+#' @param trunc_aug Logical scalar; if \code{TRUE} (default), the AIPW-trunc estimator
+#'   augments both the treatment and the truncation weights. If \code{FALSE}, the
+#'   augmentation for truncation is dropped: the estimator is AIPTW with inverse
+#'   probability of truncation (and censoring) weights, which is doubly robust for
+#'   confounding but requires a correct model for \eqn{G}. With
+#'   \code{trunc_model = "KM"}, it adjusts for confounding while assuming that the
+#'   truncation is independent of the covariates given the treatment.
 #' @param add_IPW Logical scalar; if \code{TRUE}, also reports the IPW estimators.
 #' @param add_naive_est Logical scalar; if \code{TRUE}, also reports the naive
 #'   Nelson-Aalen estimators with left-truncated risk sets.
@@ -789,7 +809,7 @@ causalAIPWtrunc = function(data, Q = 'Q', X1 = 'X1', X2 = 'X2',
                            PS_model = 'logit', trunc_model = 'Cox', time_model = 'Cox',
                            k = 5, crossfit = 'auto', weights = NULL, shuffle = T,
                            PS_min = 0.1, S_min = 0.05, G_min = 0.01,
-                           CIF_epsilon = 1e-6,
+                           CIF_epsilon = 1e-6, trunc_aug = TRUE,
                            add_IPW = F, add_naive_est = F,
                            n_boot = 100, boot_raw = F, alpha = 0.05,
                            seed = NULL, name = NULL, CI_raw = F, silent = T,
@@ -820,6 +840,7 @@ causalAIPWtrunc = function(data, Q = 'Q', X1 = 'X1', X2 = 'X2',
   if (length(CIF_epsilon) != 1 || is.na(CIF_epsilon) || CIF_epsilon < 0 || CIF_epsilon >= 1) {
     stop('CIF_epsilon should be a number in [0, 1)!')
   }
+  if (!isTRUE(trunc_aug) && !isFALSE(trunc_aug)) stop('trunc_aug should be TRUE or FALSE!')
   if (crossfit == 'auto') crossfit = any(c(PS_model, trunc_model, time_model) %in% c('gbm', 'pCox'))
   if (crossfit && (length(k) != 1 || k < 2 || k > n)) stop('k should be an integer between 2 and nrow(data)!')
 
@@ -852,7 +873,7 @@ causalAIPWtrunc = function(data, Q = 'Q', X1 = 'X1', X2 = 'X2',
                         PS_model, trunc_model, time_model,
                         crossfit, k, dat_weights, shuffle, PS_min, S_min, G_min,
                         CIF_epsilon, add_IPW, add_naive_est, name, add_trans, silent,
-                        add_contrast)
+                        add_contrast, trunc_aug)
   }
   fit = est_fun(data, weights)
   est = fit$est

@@ -283,6 +283,64 @@ test_that('dLambda_trunc rejects nuisance estimates on a different grid or data'
   expect_error(run(d = dat[-1, ]), 'do not match')
 })
 
+test_that('trunc_aug = FALSE drops the augmentation for truncation only', {
+  set.seed(7)
+  dat = sim_data_trunc(n = 120)$dat %>%
+    select(Q, X1, X2, delta1, delta2, A, Z1, Z2) %>%
+    as.data.frame() %>%
+    mutate(Delta = delta1 + (1 - delta1)*delta2,
+           status = ifelse(delta1 == 1, 1, 2*delta2))
+  grid = sort(unique(c(dat$Q, dat$X1, dat$X2)))
+  nuisance = nuisance_trunc(dat, grid, rep(1, nrow(dat)), c('Z1', 'Z2'),
+                            trunc_model = 'KM')
+  kmax = length(grid)
+  w = rep(1, nrow(dat))
+  run = function(a, trunc_aug){
+    dLambda_trunc(dat, grid, nuisance, a = a, kmax = kmax, weights = w, S_min = 0.05,
+                  G_min = 0.01, trunc_aug = trunc_aug)
+  }
+  for (a in 0:1) {
+    full = run(a, TRUE)
+    aiptw = run(a, FALSE)
+    # IPW and naive do not involve the augmentation
+    expect_equal(aiptw$IPW, full$IPW)
+    expect_equal(aiptw$naive, full$naive)
+    # Lambda1 by hand: omega (dN - Y dLambda) plus the augmentation for treatment only,
+    # W = Delta/S_D(X1 - Q) (1 - 1(A = a)/pi_a)/G(X1)
+    n = nrow(dat)
+    iQ = match(dat$Q, grid); iX1 = match(dat$X1, grid)
+    k = matrix(1:kmax, n, kmax, byrow = TRUE)
+    G = pmax(nuisance$G, 0.01)
+    pi_a = if (a == 1) nuisance$PS else 1 - nuisance$PS
+    IPTW = (dat$A == a)/pi_a
+    omega = IPTW*dat$Delta/(G*nuisance$S_D_X1)
+    W = dat$Delta/nuisance$S_D_X1*(1 - IPTW)/G[cbind(1:n, iX1)]
+    S_a = exp(-nuisance$Lambda1[[a + 1]] - nuisance$Lambda2[[a + 1]])
+    S_minus = cbind(1, S_a[, -kmax])
+    dL1 = nuisance$Lambda1[[a + 1]] - cbind(0, nuisance$Lambda1[[a + 1]][, -kmax])
+    Y1 = (iQ < k) & (iX1 >= k)
+    dN1 = dat$delta1*(iX1 == k)
+    expected = (colSums(omega*dN1) + colSums(W*S_minus*dL1))/
+      (colSums(omega*Y1) + colSums(W*S_minus))
+    expect_equal(aiptw$AIPW[, 'dLambda1'], expected)
+    # the full estimator differs, since it also augments for truncation
+    expect_false(isTRUE(all.equal(aiptw$AIPW, full$AIPW)))
+  }
+})
+
+test_that('causalAIPWtrunc with trunc_aug = FALSE returns valid estimates', {
+  set.seed(8)
+  dat = sim_data_trunc(n = 200)$dat
+  fit = causalAIPWtrunc(dat, covars = c('Z1', 'Z2'), time_interest = c(2, 3),
+                        time1_interest = 1.5, trunc_model = 'KM', trunc_aug = FALSE,
+                        name = 'AIPTW', n_boot = 2)
+  expect_equal(unique(fit$est$method), 'AIPTW')
+  CIF = as.matrix(fit$est[, -(1:2)])
+  expect_true(all(CIF >= 0 & CIF <= 1))
+  expect_error(causalAIPWtrunc(dat, covars = c('Z1', 'Z2'), time1_interest = 1.5,
+                               trunc_aug = NA, n_boot = 0), 'trunc_aug')
+})
+
 test_that('the misspecified models use the squared covariates', {
   dat = data.frame(A = c(0, 1, 1, 0), Z1 = c(-1, 2, 0.5, 3), T1 = c(1, 2, 3, 4))
   X = make_design(dat, c('A', 'Z1', 'T1'), 'Cox.quad')$X
