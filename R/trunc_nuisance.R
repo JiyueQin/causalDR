@@ -123,7 +123,11 @@ breslow = function(start, stop, event, lp, weights){
 #' Design matrix for the hazard models
 #'
 #' For `model = 'pCox'`, every variable other than `A` with more than 5 unique values
-#' is expanded by natural splines with 3 degrees of freedom. For `model = 'Cox.quad'`,
+#' is expanded by natural splines with 3 degrees of freedom. For `model = 'pCox.int'`,
+#' as in the simulations of Wang et al. (2025), such variables are expanded by natural
+#' splines with 7 degrees of freedom, and the squares of the spline columns and the
+#' pairwise products of the main columns are added (e.g., 134 columns for `A`, `Z1`,
+#' `Z2` and 274 with `T1` added). For `model = 'Cox.quad'`,
 #' a misspecified model for simulations, every variable other than `A` and `T1` enters
 #' as its square in place of the variable itself. Otherwise each variable enters
 #' linearly. The spline knots are returned, so that the same basis can be applied to
@@ -131,7 +135,7 @@ breslow = function(start, stop, event, lp, weights){
 #'
 #' @param dat Data frame containing the variables in `vars`.
 #' @param vars Character vector of covariate names.
-#' @param model Character scalar, `'Cox'`, `'Cox.quad'` or `'pCox'`.
+#' @param model Character scalar, `'Cox'`, `'Cox.quad'`, `'pCox'` or `'pCox.int'`.
 #' @param basis Named list over `vars` from a previous call on the training data,
 #'   used for prediction; each element is `NULL` (linear term) or a list with the
 #'   numeric vectors `knots` and `Boundary.knots`. If `NULL`, the basis is computed
@@ -145,8 +149,8 @@ make_design = function(dat, vars, model, basis = NULL){
   if (is.null(basis)) {
     basis = map(vars, function(v){
       x = dat[[v]]
-      if (model == 'pCox' && v != 'A' && length(unique(x)) > 5) {
-        b = splines::ns(x, df = 3)
+      if (model %in% c('pCox', 'pCox.int') && v != 'A' && length(unique(x)) > 5) {
+        b = splines::ns(x, df = if (model == 'pCox') 3 else 7)
         list(knots = attr(b, 'knots'), Boundary.knots = attr(b, 'Boundary.knots'))
       } else NULL
     })
@@ -171,7 +175,26 @@ make_design = function(dat, vars, model, basis = NULL){
     out
   })
   X = do.call(cbind, X_ls)
-  attr(X, 'var') = unlist(map2(vars, X_ls, ~rep(.x, ncol(.y))))
+  var = unlist(map2(vars, X_ls, ~rep(.x, ncol(.y))))
+  if (model == 'pCox.int') {
+    # as in Wang et al. (2025): besides the main terms, the squares of the spline
+    # columns and the pairwise products of all main columns except those between
+    # two columns of the same linear variable (i.e., spline x spline, including
+    # within a variable; spline x linear; linear x linear across variables)
+    is_spline = !map_lgl(basis, is.null)[var]
+    pairs = utils::combn(ncol(X), 2)
+    keep = is_spline[pairs[1, ]] | is_spline[pairs[2, ]] | var[pairs[1, ]] != var[pairs[2, ]]
+    pairs = pairs[, keep, drop = F]
+    sq = which(is_spline)
+    X_int = cbind(X[, sq, drop = F]^2, X[, pairs[1, ], drop = F]*X[, pairs[2, ], drop = F])
+    colnames(X_int) = c(paste0(colnames(X)[sq], '^2'),
+                        paste0(colnames(X)[pairs[1, ]], ':', colnames(X)[pairs[2, ]]))
+    var_int = c(var[sq], ifelse(var[pairs[1, ]] == var[pairs[2, ]], var[pairs[1, ]],
+                                paste0(var[pairs[1, ]], ':', var[pairs[2, ]])))
+    X = cbind(X, X_int)
+    var = c(var, var_int)
+  }
+  attr(X, 'var') = var
   list(X = X, basis = basis)
 }
 
@@ -193,7 +216,7 @@ make_design = function(dat, vars, model, basis = NULL){
 #' @param weights Nonnegative numeric vector of observation weights, one per row of
 #'   `dat_train`.
 #' @param vars Character vector of covariate names.
-#' @param model Character scalar, `'Cox'`, `'Cox.quad'` or `'pCox'`.
+#' @param model Character scalar, `'Cox'`, `'Cox.quad'`, `'pCox'` or `'pCox.int'`.
 #' @return A list with
 #'   * `beta`: named numeric vector of coefficients, one per column of the design
 #'     matrix (`NA` coefficients from `coxph()` are set to 0);
@@ -215,8 +238,8 @@ fit_hazard = function(dat_train, start, stop, event, weights, vars, model = 'Cox
     beta = as.vector(fit$coefficients)
     beta[is.na(beta)] = 0
   }
-  if (model == 'pCox') {
-    # L2 penalty, the treatment is not penalized
+  if (model %in% c('pCox', 'pCox.int')) {
+    # L2 penalty, the treatment (main term) is not penalized
     penalty_factor = ifelse(attr(X, 'var') == 'A', 0, 1)
     # a short lambda path keeps (start, stop] fits fast: nlambda = 20 values
     # (default 100), ending at lambda.min.ratio = 1e-3 times the largest (default
@@ -338,7 +361,7 @@ eval_S_D = function(S_D_fit, t_eval, A){
 #' `X1 = min(T, Q + D)` depends on `Q`. Since `D` is independent of `(Q, T)` given `A`,
 #' `E[Delta I(Q <= q < T)/S_D(T - Q | A) | Q, T, A] = I(Q <= q < T)`.
 #'
-#' With `model = 'Cox'`, `'Cox.quad'` or `'pCox'`, `G` follows a (penalized) Cox model
+#' With `model = 'Cox'`, `'Cox.quad'`, `'pCox'` or `'pCox.int'`, `G` follows a (penalized) Cox model
 #' in `(A, Z)` on the reversed time scale. With `model = 'KM'`, the covariates are
 #' ignored and `G(t | A)` is estimated within each treatment group by the IPCW
 #' product-limit estimator on the reversed time scale, i.e., Lynden-Bell's estimator
@@ -351,7 +374,7 @@ eval_S_D = function(S_D_fit, t_eval, A){
 #'   `dat_train`.
 #' @param S_D_fit List, a model fitted by `fit_S_D()`.
 #' @param Zs Character vector of covariate names; not used for `model = 'KM'`.
-#' @param model Character scalar, `'Cox'`, `'Cox.quad'`, `'pCox'` or `'KM'`.
+#' @param model Character scalar, `'Cox'`, `'Cox.quad'`, `'pCox'`, `'pCox.int'` or `'KM'`.
 #' @param tau0 Numeric scalar, the origin of the reversed time scale, larger than all
 #'   observed times.
 #' @param S_min Numeric scalar in `(0, 1)`, lower bound of `S_D` in the weights.
@@ -594,9 +617,9 @@ predict_PS_trunc = function(PS_fit, dat_predict, Zs, model){
 #' @param PS_model Character scalar, the model for `pi`: `'logit'`, `'logit.quad'`
 #'   or `'gbm'`.
 #' @param trunc_model Character scalar, the model for `G`: `'Cox'`, `'Cox.quad'`,
-#'   `'pCox'` or `'KM'` (within each treatment group, see `fit_G()`).
+#'   `'pCox'`, `'pCox.int'` or `'KM'` (within each treatment group, see `fit_G()`).
 #' @param time_model Character scalar, the model for the transition rates: `'Cox'`,
-#'   `'Cox.quad'` or `'pCox'`.
+#'   `'Cox.quad'`, `'pCox'` or `'pCox.int'`.
 #' @param S_min Numeric scalar in `(0, 1)`, lower bound of `S_D` in the weights and in
 #'   the returned `S_D_*` elements.
 #' @param G_min Numeric scalar in `(0, 1)`, lower bound of `G` in the weights of
@@ -674,10 +697,24 @@ nuisance_trunc_fit_predict = function(dat_train, dat_predict, grid, weights_trai
                       weights = weights_train[in_Lambda3_fit], vars = c('A', Zs, 'T1'),
                       model = time_model)
   B3 = cum_step(Lambda3_fit$base_cumhaz$time, Lambda3_fit$base_cumhaz$jump, grid)
-  # the linear predictor is additive in T1: lp3(u, a, z) = lp3(0, a, z) + lp_T1(u)
-  lp_T1 = predict_lp(Lambda3_fit, mutate(dat_predict[rep(1, m), , drop = F], T1 = grid), vars = 'T1')
-  lp3 = map(0:1, ~outer(predict_lp(Lambda3_fit, mutate(dat_predict, A = .x, T1 = 0),
-                                   vars = c('A', Zs)), lp_T1, '+'))
+  if (time_model == 'pCox.int') {
+    # T1 interacts with (A, Z), so lp3(u, a, z) is computed at every grid point u,
+    # in chunks of grid points to limit the size of the design matrix
+    lp3 = map(0:1, function(a){
+      dat_a = mutate(dat_predict, A = a)
+      chunks = split(seq_len(m), ceiling(seq_len(m)/max(1, floor(2e4/n_pred))))
+      do.call(cbind, map(chunks, function(k){
+        dat_k = dat_a[rep(seq_len(n_pred), length(k)), , drop = F]
+        dat_k$T1 = rep(grid[k], each = n_pred)
+        matrix(predict_lp(Lambda3_fit, dat_k), n_pred, length(k))
+      }))
+    })
+  } else {
+    # the linear predictor is additive in T1: lp3(u, a, z) = lp3(0, a, z) + lp_T1(u)
+    lp_T1 = predict_lp(Lambda3_fit, mutate(dat_predict[rep(1, m), , drop = F], T1 = grid), vars = 'T1')
+    lp3 = map(0:1, ~outer(predict_lp(Lambda3_fit, mutate(dat_predict, A = .x, T1 = 0),
+                                     vars = c('A', Zs)), lp_T1, '+'))
+  }
 
   # S_D at the time points needed by the estimators
   S_D_X1 = eval_S_D(S_D_fit, dat_predict$X1 - dat_predict$Q, dat_predict$A)
@@ -716,9 +753,9 @@ nuisance_trunc_fit_predict = function(dat_train, dat_predict, grid, weights_trai
 #' @param PS_model Character scalar, the model for `pi`: `'logit'`, `'logit.quad'`
 #'   or `'gbm'`.
 #' @param trunc_model Character scalar, the model for `G`: `'Cox'`, `'Cox.quad'`,
-#'   `'pCox'` or `'KM'` (within each treatment group, see `fit_G()`).
+#'   `'pCox'`, `'pCox.int'` or `'KM'` (within each treatment group, see `fit_G()`).
 #' @param time_model Character scalar, the model for the transition rates: `'Cox'`,
-#'   `'Cox.quad'` or `'pCox'`.
+#'   `'Cox.quad'`, `'pCox'` or `'pCox.int'`.
 #' @param crossfit Logical scalar; whether to use cross-fitting.
 #' @param k Integer scalar, the number of folds, between 2 and `n`.
 #' @param shuffle Logical scalar; if `TRUE`, the rows are shuffled before forming the

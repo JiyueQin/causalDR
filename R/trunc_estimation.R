@@ -562,12 +562,12 @@ check_trunc_data = function(data){
 #' @param time1_interest Numeric vector of non-terminal event times, sorted, or `NULL`
 #'   if neither `CIF3` nor `CIF3_conditional` is requested.
 #' @param PS_model Character scalar, `'logit'`, `'logit.quad'` or `'gbm'`.
-#' @param trunc_model Character scalar, `'Cox'`, `'Cox.quad'`, `'pCox'` or `'KM'`.
-#' @param time_model Character scalar, `'Cox'`, `'Cox.quad'` or `'pCox'`.
+#' @param trunc_model Character scalar, `'Cox'`, `'Cox.quad'`, `'pCox'`, `'pCox.int'` or `'KM'`.
+#' @param time_model Character scalar, `'Cox'`, `'Cox.quad'`, `'pCox'` or `'pCox.int'`.
 #' @param crossfit Logical scalar; if `TRUE`, the nuisance models are cross-fitted. The
 #'   option `crossfit = 'auto'` of `causalAIPWtrunc()` is converted to a logical
-#'   before this function is called: `TRUE` if any nuisance model is `'gbm'` or
-#'   `'pCox'`, and `FALSE` otherwise.
+#'   before this function is called: `TRUE` if any nuisance model is `'gbm'`, `'pCox'`
+#'   or `'pCox.int'`, and `FALSE` otherwise.
 #' @param k Integer scalar, the number of folds.
 #' @param weights Nonnegative numeric vector of observation weights, one per row of
 #'   `data`.
@@ -822,8 +822,8 @@ causalAIPWtrunc = function(data, Q = 'Q', X1 = 'X1', X2 = 'X2',
     }
   }
   check_option(PS_model, 'PS_model', c('logit', 'logit.quad', 'gbm'))
-  check_option(trunc_model, 'trunc_model', c('Cox', 'Cox.quad', 'pCox', 'KM'))
-  check_option(time_model, 'time_model', c('Cox', 'Cox.quad', 'pCox'))
+  check_option(trunc_model, 'trunc_model', c('Cox', 'Cox.quad', 'pCox', 'pCox.int', 'KM'))
+  check_option(time_model, 'time_model', c('Cox', 'Cox.quad', 'pCox', 'pCox.int'))
   estimand = expand_estimand(estimand)
   if (is.null(time1_interest) && any(c('CIF3', 'CIF3_conditional') %in% estimand)) {
     stop('Please specify time to non-terminal event (time1_interest) for CIF3!')
@@ -841,7 +841,7 @@ causalAIPWtrunc = function(data, Q = 'Q', X1 = 'X1', X2 = 'X2',
     stop('CIF_epsilon should be a number in [0, 1)!')
   }
   if (!isTRUE(trunc_aug) && !isFALSE(trunc_aug)) stop('trunc_aug should be TRUE or FALSE!')
-  if (crossfit == 'auto') crossfit = any(c(PS_model, trunc_model, time_model) %in% c('gbm', 'pCox'))
+  if (crossfit == 'auto') crossfit = any(c(PS_model, trunc_model, time_model) %in% c('gbm', 'pCox', 'pCox.int'))
   if (crossfit && (length(k) != 1 || k < 2 || k > n)) stop('k should be an integer between 2 and nrow(data)!')
 
   specify_name = !is.null(name)

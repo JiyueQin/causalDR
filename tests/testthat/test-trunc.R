@@ -366,6 +366,30 @@ test_that('the misspecified models use the squared covariates', {
                                time1_interest = 1.5, n_boot = 0), 'PS_model')
 })
 
+test_that('pCox.int has the regressors of Wang et al. (2025) and runs', {
+  set.seed(9)
+  sim = sim_data_trunc(n = 200)$dat
+  sim$T1 = sim$X1
+  des = make_design(sim, c('A', 'Z1', 'Z2'), 'pCox.int')
+  X = des$X
+  # 1 + 2*7 main columns, 14 squares, choose(15, 2) products: 134 in Wang et al.
+  expect_equal(ncol(X), 134)
+  expect_equal(ncol(make_design(sim, c('A', 'Z1', 'Z2', 'T1'), 'pCox.int')$X), 274)
+  # only the main term of A is unpenalized (var 'A')
+  expect_equal(sum(attr(X, 'var') == 'A'), 1)
+  expect_equal(unname(X[, 'Z1_ns1^2']), unname(X[, 'Z1_ns1'])^2)
+  expect_equal(unname(X[, 'A:Z2_ns3']), sim$A*unname(X[, 'Z2_ns3']))
+  # the stored bases reproduce the design on the training data
+  expect_equal(unname(make_design(sim, c('A', 'Z1', 'Z2'), 'pCox.int', des$basis)$X), unname(X))
+
+  fit = expect_no_error(causalAIPWtrunc(sim, covars = c('Z1', 'Z2'), time_interest = c(2, 3),
+                                        time1_interest = 1.5, PS_model = 'logit',
+                                        trunc_model = 'pCox.int', time_model = 'pCox.int',
+                                        n_boot = 0))
+  CIF = as.matrix(fit$est[, -(1:2)])
+  expect_true(all(CIF >= 0 & CIF <= 1))
+})
+
 test_that('causalAIPWtrunc runs with trunc_model KM, which is only a model for G', {
   set.seed(9)
   sim = sim_data_trunc(n = 200)$dat
