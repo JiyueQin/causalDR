@@ -84,6 +84,11 @@ with rate \eqn{\exp\{(1, Z_1, Z_2, A)^\top \gamma\}}.
 The semi-competing risks structure allows \eqn{T_1=\infty} with positive probability.
 Parameters \code{k2} and \code{k3} control multiplicative scaling of hazards relative
 to a baseline hazard \eqn{\lambda_0} (specified separately for \eqn{A=0} and \eqn{A=1}).
+Specifically, with \eqn{U_1, U_2 \sim U(0, 1)} and \eqn{Z_j = U_j - 0.5}, for each arm
+\eqn{a} (with an independent draw per arm): with probability \eqn{k_{2,a}/(1 + k_{2,a})},
+\eqn{T_1^a = \infty} and \eqn{T_2^a = \Lambda_0^{a,-1}\{-\log(U_1)/(1 + k_{2,a})\}};
+otherwise \eqn{T_1^a = \Lambda_0^{a,-1}\{-\log(U_1)/(1 + k_{2,a})\}} and
+\eqn{T_2^a = \Lambda_0^{a,-1}\{-\log(U_2)/k_{3,a} + \Lambda_0^a(T_1^a)\}}.
 
 The returned tibble contains the observed time variables \code{X1} and \code{X2} and
 their corresponding indicators \code{delta1} and \code{delta2}. The column \code{event_type}

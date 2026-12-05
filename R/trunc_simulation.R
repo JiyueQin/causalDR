@@ -161,13 +161,9 @@ sim_data_trunc = function(n = 500,
     Z1 = U1 + U2 + (noise(N) - 1)
     Z2 = U1 + U2 + (noise(N) - 1)
     A = rbinom(N, 1, inv.logit(alpha[1] + alpha[2]*Z1 + alpha[3]*Z2))
+    # one no-illness indicator shared by both arms
     no_illness = rbinom(N, 1, 0.5) == 1
-    T_a = map(1:2, function(j){
-      T1 = Lambda0_inv[[j]](-log(U1)/2)
-      T2 = ifelse(no_illness, T1, Lambda0_inv[[j]](-log(U2) + Lambda0[[j]](T1)))
-      T1[no_illness] = Inf
-      list(T1 = T_min + T1, T2 = T_min + T2)
-    })
+    T_a = gen_potential_times(U1, U2, no_illness, Lambda0, Lambda0_inv, T_min = T_min)
     T1 = ifelse(A == 1, T_a[[2]]$T1, T_a[[1]]$T1)
     T2 = ifelse(A == 1, T_a[[2]]$T2, T_a[[1]]$T2)
 

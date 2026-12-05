@@ -27,6 +27,7 @@ causalAIPWtrunc(
   S_min = 0.05,
   G_min = 0.01,
   CIF_epsilon = 1e-06,
+  trunc_aug = TRUE,
   add_IPW = F,
   add_naive_est = F,
   n_boot = 100,
@@ -122,6 +123,14 @@ denominators.}
 \eqn{\Lambda_1} or \eqn{\Lambda_2} can give estimates of \eqn{\mathrm{CIF}_1} or
 \eqn{\mathrm{CIF}_2} above 1; the cap keeps the estimates below 1, where the
 log-log transformation of the bootstrap confidence intervals is defined.}
+
+\item{trunc_aug}{Logical scalar; if \code{TRUE} (default), the AIPW-trunc estimator
+augments both the treatment and the truncation weights. If \code{FALSE}, the
+augmentation for truncation is dropped: the estimator is AIPTW with inverse
+probability of truncation (and censoring) weights, which is doubly robust for
+confounding but requires a correct model for \eqn{G}. With
+\code{trunc_model = "KM"}, it adjusts for confounding while assuming that the
+truncation is independent of the covariates given the treatment.}
 
 \item{add_IPW}{Logical scalar; if \code{TRUE}, also reports the IPW estimators.}
 
