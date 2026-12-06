@@ -120,6 +120,11 @@ breslow = function(start, stop, event, lp, weights){
 }
 
 
+# the penalized Cox models (glmnet), see make_design() and pcox_penalty_factor(); a
+# function, not a constant, so that 0.make_src_trunc.R (which bundles functions) finds it
+pcox_models = function() c('pCox', 'pCox.int', 'pCox.int2', 'pCox.int3')
+
+
 #' Design matrix for the hazard models
 #'
 #' For `model = 'pCox'`, every variable other than `A` with more than 5 unique values
@@ -127,7 +132,10 @@ breslow = function(start, stop, event, lp, weights){
 #' as in the simulations of Wang et al. (2025), such variables are expanded by natural
 #' splines with 7 degrees of freedom, and the squares of the spline columns and the
 #' pairwise products of the main columns are added (e.g., 134 columns for `A`, `Z1`,
-#' `Z2` and 274 with `T1` added). For `model = 'Cox.quad'`,
+#' `Z2` and 274 with `T1` added). `model = 'pCox.int2'` and `'pCox.int3'` build the
+#' columns in the same way, with splines with 5 degrees of freedom (76 columns for
+#' `A`, `Z1`, `Z2` and 151 with `T1`), and differ from `'pCox.int'` and from each
+#' other in the penalty (see `pcox_penalty_factor()`). For `model = 'Cox.quad'`,
 #' a misspecified model for simulations, every variable other than `A` and `T1` enters
 #' as its square in place of the variable itself. Otherwise each variable enters
 #' linearly. The spline knots are returned, so that the same basis can be applied to
@@ -135,22 +143,25 @@ breslow = function(start, stop, event, lp, weights){
 #'
 #' @param dat Data frame containing the variables in `vars`.
 #' @param vars Character vector of covariate names.
-#' @param model Character scalar, `'Cox'`, `'Cox.quad'`, `'pCox'` or `'pCox.int'`.
+#' @param model Character scalar, `'Cox'`, `'Cox.quad'`, `'pCox'`, `'pCox.int'`,
+#'   `'pCox.int2'` or `'pCox.int3'`.
 #' @param basis Named list over `vars` from a previous call on the training data,
 #'   used for prediction; each element is `NULL` (linear term) or a list with the
 #'   numeric vectors `knots` and `Boundary.knots`. If `NULL`, the basis is computed
 #'   from `dat`.
 #' @return A list with
 #'   * `X`: numeric design matrix with one row per row of `dat`, whose attribute
-#'     `'var'` (character vector) gives the variable of each column;
+#'     `'var'` (character vector) gives the variable of each column and whose
+#'     attribute `'main'` (logical vector) is `TRUE` for the main columns, i.e., the
+#'     columns of each variable, and `FALSE` for the added squares and products;
 #'   * `basis`: the named list of spline bases, in the form of the argument `basis`.
 #' @noRd
 make_design = function(dat, vars, model, basis = NULL){
   if (is.null(basis)) {
     basis = map(vars, function(v){
       x = dat[[v]]
-      if (model %in% c('pCox', 'pCox.int') && v != 'A' && length(unique(x)) > 5) {
-        b = splines::ns(x, df = if (model == 'pCox') 3 else 7)
+      if (model %in% pcox_models() && v != 'A' && length(unique(x)) > 5) {
+        b = splines::ns(x, df = c(pCox = 3, pCox.int = 7, pCox.int2 = 5, pCox.int3 = 5)[[model]])
         list(knots = attr(b, 'knots'), Boundary.knots = attr(b, 'Boundary.knots'))
       } else NULL
     })
@@ -176,7 +187,8 @@ make_design = function(dat, vars, model, basis = NULL){
   })
   X = do.call(cbind, X_ls)
   var = unlist(map2(vars, X_ls, ~rep(.x, ncol(.y))))
-  if (model == 'pCox.int') {
+  main = rep(TRUE, ncol(X))
+  if (model %in% c('pCox.int', 'pCox.int2', 'pCox.int3')) {
     # as in Wang et al. (2025): besides the main terms, the squares of the spline
     # columns and the pairwise products of all main columns except those between
     # two columns of the same linear variable (i.e., spline x spline, including
@@ -193,9 +205,42 @@ make_design = function(dat, vars, model, basis = NULL){
                                 paste0(var[pairs[1, ]], ':', var[pairs[2, ]])))
     X = cbind(X, X_int)
     var = c(var, var_int)
+    main = c(main, rep(FALSE, ncol(X_int)))
   }
   attr(X, 'var') = var
+  attr(X, 'main') = main
   list(X = X, basis = basis)
+}
+
+
+#' Penalty factors of the penalized Cox models
+#'
+#' L2 penalty factors of the columns of a design matrix from `make_design()`, passed
+#' to `glmnet` (0 = unpenalized, 1 = the penalty lambda chosen by cross-validation).
+#' In all models the treatment (main term) is unpenalized. For `'pCox'` and
+#' `'pCox.int'`, all other columns have factor 1. With a single penalty on all
+#' columns of `'pCox.int'`, cross-validation chooses a lambda that controls the many
+#' squares and products and thereby also shrinks the main effects toward zero (in
+#' simulations, the fitted linear predictor of `G` kept about 60-75% of the true one).
+#' Hence the main (spline) columns of the baseline covariates have factor 0 in
+#' `'pCox.int2'` and 0.001 in `'pCox.int3'`, while the spline columns of `T1` (in the
+#' model of `Lambda3`) and all squares and products have factor 1. With factor 0,
+#' glmnet must fit the unpenalized main columns alone at the start of its path,
+#' which in some samples does not converge (see `fit_hazard()`); the small factor of
+#' `'pCox.int3'` avoids this at the cost of a little shrinkage.
+#'
+#' @param X Numeric design matrix from `make_design()`, with attributes `'var'` and
+#'   `'main'`.
+#' @param model Character scalar, one of `pcox_models()`.
+#' @return A numeric vector of penalty factors, one per column of `X`.
+#' @noRd
+pcox_penalty_factor = function(X, model){
+  main_factor = c(pCox.int2 = 0, pCox.int3 = 0.001)
+  if (model %in% names(main_factor)) {
+    return(ifelse(attr(X, 'var') == 'A', 0,
+                  ifelse(attr(X, 'main') & attr(X, 'var') != 'T1', main_factor[[model]], 1)))
+  }
+  ifelse(attr(X, 'var') == 'A', 0, 1)
 }
 
 
@@ -203,9 +248,16 @@ make_design = function(dat, vars, model, basis = NULL){
 #'
 #' Fits a Cox model (`model = 'Cox'`), a Cox model with the squared covariates
 #' (`model = 'Cox.quad'`, misspecified, for simulations), or an L2-penalized Cox model
-#' with spline terms (`model = 'pCox'`, with the treatment unpenalized and the penalty
-#' chosen by 5-fold cross-validation), and obtains the Breslow baseline cumulative
-#' hazard. Rows with zero weight are dropped.
+#' with spline terms (`model = 'pCox'` or `'pCox.int'`, with the treatment unpenalized
+#' and the penalty chosen by 5-fold cross-validation), and obtains the Breslow baseline
+#' cumulative hazard. `model = 'pCox.int2'` and `'pCox.int3'` have the columns of
+#' `'pCox.int'` with 5 degrees of freedom, and a weaker penalty on the main columns of
+#' the baseline covariates (factor 0 and 0.001, see `pcox_penalty_factor()`). For
+#' `'pCox.int3'`, lambda is chosen on the lambda sequence of the standard penalty
+#' (factor 1 on all columns except the treatment), since glmnet would otherwise raise
+#' the top of its sequence in proportion to 1/0.001. A `'pCox.int2'` fit that fails is
+#' refitted with `'pCox.int3'`, and a failing `'pCox.int3'` fit with `'pCox.int'`, with
+#' a warning. Rows with zero weight are dropped.
 #'
 #' @param dat_train Data frame containing the variables in `vars`.
 #' @param start Numeric vector of entry times, one per row of `dat_train`.
@@ -216,15 +268,18 @@ make_design = function(dat, vars, model, basis = NULL){
 #' @param weights Nonnegative numeric vector of observation weights, one per row of
 #'   `dat_train`.
 #' @param vars Character vector of covariate names.
-#' @param model Character scalar, `'Cox'`, `'Cox.quad'`, `'pCox'` or `'pCox.int'`.
+#' @param model Character scalar, `'Cox'`, `'Cox.quad'`, `'pCox'`, `'pCox.int'`,
+#'   `'pCox.int2'` or `'pCox.int3'`.
 #' @return A list with
 #'   * `beta`: named numeric vector of coefficients, one per column of the design
 #'     matrix (`NA` coefficients from `coxph()` are set to 0);
 #'   * `var`: character vector, the variable of each coefficient;
 #'   * `basis`: the spline bases, see `make_design()`;
-#'   * `vars`, `model`: the arguments of the same names;
+#'   * `vars`, `model`: the arguments of the same names (`model` is that of the
+#'     returned fit, i.e., the fallback model after a fallback);
 #'   * `base_cumhaz`: the Breslow baseline cumulative hazard, a list with numeric
-#'     vectors `time` and `jump`, see `breslow()`.
+#'     vectors `time` and `jump`, see `breslow()`;
+#'   * `fallback`: logical, `TRUE` if the fit of `model` failed and was replaced.
 #' @noRd
 fit_hazard = function(dat_train, start, stop, event, weights, vars, model = 'Cox'){
   keep = weights > 0
@@ -232,15 +287,15 @@ fit_hazard = function(dat_train, start, stop, event, weights, vars, model = 'Cox
   start = start[keep]; stop = stop[keep]; event = event[keep]; weights = weights[keep]
   design = make_design(dat_train, vars, model)
   X = design$X
+  glmnet_warn = character(0)
 
   if (model %in% c('Cox', 'Cox.quad')) {
     fit = coxph(Surv(start, stop, event) ~ X, weights = weights, ties = 'breslow', timefix = F)
     beta = as.vector(fit$coefficients)
     beta[is.na(beta)] = 0
   }
-  if (model %in% c('pCox', 'pCox.int')) {
-    # L2 penalty, the treatment (main term) is not penalized
-    penalty_factor = ifelse(attr(X, 'var') == 'A', 0, 1)
+  if (model %in% pcox_models()) {
+    penalty_factor = pcox_penalty_factor(X, model)
     # a short lambda path keeps (start, stop] fits fast: nlambda = 20 values
     # (default 100), ending at lambda.min.ratio = 1e-3 times the largest (default
     # 1e-4 when n > p), which also stays away from the nearly unpenalized end.
@@ -251,15 +306,28 @@ fit_hazard = function(dat_train, start, stop, event, weights, vars, model = 'Cox
     # is called for every nuisance model, fold and bootstrap replicate, the
     # warning is muffled to avoid flooding the output. Only this warning is
     # muffled (withCallingHandlers, not suppressWarnings); all others are shown.
+    # 'pCox.int3': with the small factor 0.001 on the main columns, glmnet would
+    # raise the top of its lambda sequence (lambda_max scales with 1/factor), and
+    # with it the whole sequence; the sequence of the standard penalty (factor 1 on
+    # all columns except A, as in 'pCox.int') is used instead
+    lambda_seq = NULL
+    if (model == 'pCox.int3') {
+      lambda_seq = suppressWarnings(glmnet::glmnet(
+        X, Surv(start, stop, event), family = 'cox', alpha = 0, weights = weights,
+        nlambda = 20, lambda.min.ratio = 1e-3,
+        penalty.factor = pcox_penalty_factor(X, 'pCox.int'), cox.ties = 'breslow'))$lambda
+    }
     cv_fit = withCallingHandlers(
       glmnet::cv.glmnet(X, Surv(start, stop, event), family = 'cox',
                         alpha = 0, weights = weights, nfolds = 5,
-                        nlambda = 20, lambda.min.ratio = 1e-3,
+                        nlambda = 20, lambda.min.ratio = 1e-3, lambda = lambda_seq,
                         penalty.factor = penalty_factor,
                         # Breslow ties, as in coxph() above and breslow()
                         cox.ties = 'breslow'),
       warning = function(cond){
         if (grepl('did not converge', conditionMessage(cond))) invokeRestart('muffleWarning')
+        # other glmnet warnings are shown, and recorded for the fallback message below
+        glmnet_warn <<- c(glmnet_warn, conditionMessage(cond))
       })
     # the muffling above relies on CV not selecting the small-lambda end of the path
     if (cv_fit$lambda.min == min(cv_fit$lambda)) {
@@ -271,8 +339,39 @@ fit_hazard = function(dat_train, start, stop, event, weights, vars, model = 'Cox
   }
   names(beta) = colnames(X)
   lp = as.vector(X %*% beta)
+  base_cumhaz = breslow(start, stop, event, lp, weights)
+  # Fallback. With the main columns unpenalized ('pCox.int2'), glmnet must fit these
+  # columns alone at the first lambda, starting from 0, and in some samples (about
+  # 1-3% of the fits in simulations at n = 500, mostly bootstrap samples) it does not
+  # converge there: it returns an empty model (all coefficients 0, which a converged
+  # fit never gives for unpenalized columns) or diverges (exp(lp) overflows, Breslow
+  # jumps not finite), although coxph() fits the same main columns without problems.
+  # Such a fit is refitted with 'pCox.int3' (the same columns, factor 0.001 on the
+  # main columns, which never failed in these simulations), and a failing
+  # 'pCox.int3' fit with 'pCox.int', with a warning. A divergence that does not
+  # overflow exp(lp) is not detected.
+  fallback_to = c(pCox.int2 = 'pCox.int3', pCox.int3 = 'pCox.int')
+  if (model %in% names(fallback_to)) {
+    reasons = c(nonfinite_beta = !all(is.finite(beta)),
+                overflow_lp = !all(is.finite(exp(lp))),
+                nonfinite_jump = !all(is.finite(base_cumhaz$jump)),
+                empty_model = all(beta == 0))
+    if (any(reasons)) {
+      warning(model, ': the fit failed (', paste(vars, collapse = ', '), '; ',
+              length(event), ' rows, ', sum(event), ' events; reason: ',
+              paste(names(reasons)[reasons], collapse = '+'),
+              sprintf('; lp range %.3g', suppressWarnings(diff(range(lp)))),
+              '; glmnet warnings: ',
+              if (length(glmnet_warn)) paste(unique(substr(glmnet_warn, 1, 60)), collapse = ' | ') else 'none',
+              '); refitted with model = "', fallback_to[[model]], '".', call. = FALSE)
+      fit = fit_hazard(dat_train, start, stop, event, weights, vars,
+                       model = fallback_to[[model]])
+      fit$fallback = TRUE
+      return(fit)
+    }
+  }
   list(beta = beta, var = attr(X, 'var'), basis = design$basis, vars = vars,
-       model = model, base_cumhaz = breslow(start, stop, event, lp, weights))
+       model = model, base_cumhaz = base_cumhaz, fallback = FALSE)
 }
 
 
@@ -361,7 +460,7 @@ eval_S_D = function(S_D_fit, t_eval, A){
 #' `X1 = min(T, Q + D)` depends on `Q`. Since `D` is independent of `(Q, T)` given `A`,
 #' `E[Delta I(Q <= q < T)/S_D(T - Q | A) | Q, T, A] = I(Q <= q < T)`.
 #'
-#' With `model = 'Cox'`, `'Cox.quad'`, `'pCox'` or `'pCox.int'`, `G` follows a (penalized) Cox model
+#' With `model = 'Cox'`, `'Cox.quad'`, `'pCox'`, `'pCox.int'`, `'pCox.int2'` or `'pCox.int3'`, `G` follows a (penalized) Cox model
 #' in `(A, Z)` on the reversed time scale. With `model = 'KM'`, the covariates are
 #' ignored and `G(t | A)` is estimated within each treatment group by the IPCW
 #' product-limit estimator on the reversed time scale, i.e., Lynden-Bell's estimator
@@ -374,7 +473,7 @@ eval_S_D = function(S_D_fit, t_eval, A){
 #'   `dat_train`.
 #' @param S_D_fit List, a model fitted by `fit_S_D()`.
 #' @param Zs Character vector of covariate names; not used for `model = 'KM'`.
-#' @param model Character scalar, `'Cox'`, `'Cox.quad'`, `'pCox'`, `'pCox.int'` or `'KM'`.
+#' @param model Character scalar, `'Cox'`, `'Cox.quad'`, `'pCox'`, `'pCox.int'`, `'pCox.int2'`, `'pCox.int3'` or `'KM'`.
 #' @param tau0 Numeric scalar, the origin of the reversed time scale, larger than all
 #'   observed times.
 #' @param S_min Numeric scalar in `(0, 1)`, lower bound of `S_D` in the weights.
@@ -617,9 +716,9 @@ predict_PS_trunc = function(PS_fit, dat_predict, Zs, model){
 #' @param PS_model Character scalar, the model for `pi`: `'logit'`, `'logit.quad'`
 #'   or `'gbm'`.
 #' @param trunc_model Character scalar, the model for `G`: `'Cox'`, `'Cox.quad'`,
-#'   `'pCox'`, `'pCox.int'` or `'KM'` (within each treatment group, see `fit_G()`).
+#'   `'pCox'`, `'pCox.int'`, `'pCox.int2'`, `'pCox.int3'` or `'KM'` (within each treatment group, see `fit_G()`).
 #' @param time_model Character scalar, the model for the transition rates: `'Cox'`,
-#'   `'Cox.quad'`, `'pCox'` or `'pCox.int'`.
+#'   `'Cox.quad'`, `'pCox'`, `'pCox.int'`, `'pCox.int2'` or `'pCox.int3'`.
 #' @param S_min Numeric scalar in `(0, 1)`, lower bound of `S_D` in the weights and in
 #'   the returned `S_D_*` elements.
 #' @param G_min Numeric scalar in `(0, 1)`, lower bound of `G` in the weights of
@@ -697,7 +796,7 @@ nuisance_trunc_fit_predict = function(dat_train, dat_predict, grid, weights_trai
                       weights = weights_train[in_Lambda3_fit], vars = c('A', Zs, 'T1'),
                       model = time_model)
   B3 = cum_step(Lambda3_fit$base_cumhaz$time, Lambda3_fit$base_cumhaz$jump, grid)
-  if (time_model == 'pCox.int') {
+  if (time_model %in% c('pCox.int', 'pCox.int2', 'pCox.int3')) {
     # T1 interacts with (A, Z), so lp3(u, a, z) is computed at every grid point u,
     # in chunks of grid points to limit the size of the design matrix
     lp3 = map(0:1, function(a){
@@ -753,9 +852,9 @@ nuisance_trunc_fit_predict = function(dat_train, dat_predict, grid, weights_trai
 #' @param PS_model Character scalar, the model for `pi`: `'logit'`, `'logit.quad'`
 #'   or `'gbm'`.
 #' @param trunc_model Character scalar, the model for `G`: `'Cox'`, `'Cox.quad'`,
-#'   `'pCox'`, `'pCox.int'` or `'KM'` (within each treatment group, see `fit_G()`).
+#'   `'pCox'`, `'pCox.int'`, `'pCox.int2'`, `'pCox.int3'` or `'KM'` (within each treatment group, see `fit_G()`).
 #' @param time_model Character scalar, the model for the transition rates: `'Cox'`,
-#'   `'Cox.quad'`, `'pCox'` or `'pCox.int'`.
+#'   `'Cox.quad'`, `'pCox'`, `'pCox.int'`, `'pCox.int2'` or `'pCox.int3'`.
 #' @param crossfit Logical scalar; whether to use cross-fitting.
 #' @param k Integer scalar, the number of folds, between 2 and `n`.
 #' @param shuffle Logical scalar; if `TRUE`, the rows are shuffled before forming the
@@ -823,7 +922,7 @@ nuisance_trunc = function(data, grid, weights, Zs,
 
   nuisance$PS = pmin(pmax(nuisance$PS, PS_min), 1 - PS_min)
   has_NA = map_lgl(nuisance, ~if (is.list(.x)) any(map_lgl(.x, anyNA)) else anyNA(.x))
-  if (any(has_NA)) stop('Nuisance estimates contain NA. Please check!')
+  if (any(has_NA)) stop('Nuisance estimates contain NA: ', paste(names(nuisance)[has_NA], collapse = ', '))
   nuisance$runtime = round(Sys.time() - start_time, 2)
   nuisance
 }

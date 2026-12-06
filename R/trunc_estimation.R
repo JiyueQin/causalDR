@@ -562,12 +562,12 @@ check_trunc_data = function(data){
 #' @param time1_interest Numeric vector of non-terminal event times, sorted, or `NULL`
 #'   if neither `CIF3` nor `CIF3_conditional` is requested.
 #' @param PS_model Character scalar, `'logit'`, `'logit.quad'` or `'gbm'`.
-#' @param trunc_model Character scalar, `'Cox'`, `'Cox.quad'`, `'pCox'`, `'pCox.int'` or `'KM'`.
-#' @param time_model Character scalar, `'Cox'`, `'Cox.quad'`, `'pCox'` or `'pCox.int'`.
+#' @param trunc_model Character scalar, `'Cox'`, `'Cox.quad'`, `'pCox'`, `'pCox.int'`, `'pCox.int2'`, `'pCox.int3'` or `'KM'`.
+#' @param time_model Character scalar, `'Cox'`, `'Cox.quad'`, `'pCox'`, `'pCox.int'`, `'pCox.int2'` or `'pCox.int3'`.
 #' @param crossfit Logical scalar; if `TRUE`, the nuisance models are cross-fitted. The
 #'   option `crossfit = 'auto'` of `causalAIPWtrunc()` is converted to a logical
-#'   before this function is called: `TRUE` if any nuisance model is `'gbm'`, `'pCox'`
-#'   or `'pCox.int'`, and `FALSE` otherwise.
+#'   before this function is called: `TRUE` if any nuisance model is `'gbm'`, `'pCox'`,
+#'   `'pCox.int'`, `'pCox.int2'` or `'pCox.int3'`, and `FALSE` otherwise.
 #' @param k Integer scalar, the number of folds.
 #' @param weights Nonnegative numeric vector of observation weights, one per row of
 #'   `data`.
@@ -720,19 +720,29 @@ causalAIPWtrunc_est = function(data, Zs, estimand, time_interest, time1_interest
 #'   \eqn{G}: \code{"Cox"}, \code{"Cox.quad"} (Cox regression on the squared
 #'   covariates, a misspecified model for simulations), \code{"pCox"} (L2-penalized
 #'   Cox regression with natural spline basis functions of the continuous covariates,
-#'   tuned by cross-validation) or \code{"KM"} (the inverse probability of censoring
-#'   weighted product-limit estimator on the reversed time scale within each treatment
-#'   group, which ignores the covariates, i.e., assumes
-#'   \eqn{G(t \mid A, Z) = G(t \mid A)}).
+#'   3 degrees of freedom each, the treatment unpenalized, tuned by
+#'   cross-validation), \code{"pCox.int"} (as \code{"pCox"}, with the regressors of
+#'   Wang et al. (2025): splines with 7 degrees of freedom, their squares and all
+#'   pairwise products, under a single penalty), \code{"pCox.int2"} and
+#'   \code{"pCox.int3"} (the regressors of \code{"pCox.int"} with splines with 5
+#'   degrees of freedom, with the spline columns of the covariates unpenalized in
+#'   \code{"pCox.int2"} and penalized 1000 times less than the other columns in
+#'   \code{"pCox.int3"}, and the squares, the products and, for \eqn{\Lambda_3}, the
+#'   spline columns of the non-terminal event time penalized; a \code{"pCox.int2"} fit
+#'   that fails to converge is replaced by the \code{"pCox.int3"} fit, with a warning)
+#'   or \code{"KM"} (the inverse probability of censoring weighted product-limit
+#'   estimator on the reversed time scale within each treatment group, which ignores
+#'   the covariates, i.e., assumes \eqn{G(t \mid A, Z) = G(t \mid A)}).
 #' @param time_model Character scalar, the model for the cumulative transition rates:
-#'   \code{"Cox"}, \code{"Cox.quad"} or \code{"pCox"}, described under
-#'   \code{trunc_model}. In
+#'   \code{"Cox"}, \code{"Cox.quad"}, \code{"pCox"}, \code{"pCox.int"},
+#'   \code{"pCox.int2"} or \code{"pCox.int3"}, described under \code{trunc_model}. In
 #'   \code{"Cox.quad"}, the non-terminal event time in the model for
 #'   \eqn{\Lambda_3} enters linearly.
 #' @param k Integer scalar, the number of folds for cross-fitting, between 2 and
 #'   \code{nrow(data)}.
 #' @param crossfit Logical scalar or \code{"auto"} (default). \code{"auto"} cross-fits
-#'   all nuisance models when any of them is \code{"gbm"} or \code{"pCox"}.
+#'   all nuisance models when any of them is \code{"gbm"} or a penalized Cox model
+#'   (\code{"pCox"}, \code{"pCox.int"}, \code{"pCox.int2"} or \code{"pCox.int3"}).
 #' @param weights Optional nonnegative numeric vector of observation weights, one per
 #'   row of \code{data}; if \code{NULL}, all weights are 1.
 #' @param shuffle Logical scalar; if \code{TRUE}, rows are shuffled before forming
@@ -822,8 +832,8 @@ causalAIPWtrunc = function(data, Q = 'Q', X1 = 'X1', X2 = 'X2',
     }
   }
   check_option(PS_model, 'PS_model', c('logit', 'logit.quad', 'gbm'))
-  check_option(trunc_model, 'trunc_model', c('Cox', 'Cox.quad', 'pCox', 'pCox.int', 'KM'))
-  check_option(time_model, 'time_model', c('Cox', 'Cox.quad', 'pCox', 'pCox.int'))
+  check_option(trunc_model, 'trunc_model', c('Cox', 'Cox.quad', 'pCox', 'pCox.int', 'pCox.int2', 'pCox.int3', 'KM'))
+  check_option(time_model, 'time_model', c('Cox', 'Cox.quad', 'pCox', 'pCox.int', 'pCox.int2', 'pCox.int3'))
   estimand = expand_estimand(estimand)
   if (is.null(time1_interest) && any(c('CIF3', 'CIF3_conditional') %in% estimand)) {
     stop('Please specify time to non-terminal event (time1_interest) for CIF3!')
@@ -841,7 +851,7 @@ causalAIPWtrunc = function(data, Q = 'Q', X1 = 'X1', X2 = 'X2',
     stop('CIF_epsilon should be a number in [0, 1)!')
   }
   if (!isTRUE(trunc_aug) && !isFALSE(trunc_aug)) stop('trunc_aug should be TRUE or FALSE!')
-  if (crossfit == 'auto') crossfit = any(c(PS_model, trunc_model, time_model) %in% c('gbm', 'pCox', 'pCox.int'))
+  if (crossfit == 'auto') crossfit = any(c(PS_model, trunc_model, time_model) %in% c('gbm', pcox_models()))
   if (crossfit && (length(k) != 1 || k < 2 || k > n)) stop('k should be an integer between 2 and nrow(data)!')
 
   specify_name = !is.null(name)

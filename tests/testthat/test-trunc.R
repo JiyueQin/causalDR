@@ -390,6 +390,44 @@ test_that('pCox.int has the regressors of Wang et al. (2025) and runs', {
   expect_true(all(CIF >= 0 & CIF <= 1))
 })
 
+test_that('pCox.int2 and pCox.int3 have 5-df pCox.int columns and a weaker main penalty', {
+  set.seed(9)
+  sim = sim_data_trunc(n = 200)$dat
+  sim$T1 = sim$X1
+  X2 = make_design(sim, c('A', 'Z1', 'Z2'), 'pCox.int2')$X
+  # 1 + 2*5 main columns, 10 squares, choose(11, 2) products
+  expect_equal(ncol(X2), 76)
+  expect_equal(unname(make_design(sim, c('A', 'Z1', 'Z2'), 'pCox.int3')$X), unname(X2))
+  main = attr(X2, 'main')
+  expect_equal(colnames(X2)[main], c('A', paste0('Z1_ns', 1:5), paste0('Z2_ns', 1:5)))
+  X3 = make_design(sim, c('A', 'Z1', 'Z2', 'T1'), 'pCox.int2')$X
+  expect_equal(ncol(X3), 151)
+  expect_equal(sum(attr(X3, 'main')), 16)
+  # factors: A 0; main columns of Z1, Z2 0 (pCox.int2) or 0.001 (pCox.int3); the main
+  # columns of T1, the squares and the products 1; for pCox.int, only A is 0
+  free = c(paste0('Z1_ns', 1:5), paste0('Z2_ns', 1:5))
+  for (m in c('pCox.int2', 'pCox.int3')) {
+    pf = setNames(pcox_penalty_factor(X3, m), colnames(X3))
+    expect_equal(unname(pf['A']), 0)
+    expect_true(all(pf[free] == c(pCox.int2 = 0, pCox.int3 = 0.001)[[m]]))
+    expect_true(all(pf[setdiff(colnames(X3), c('A', free))] == 1))
+  }
+  expect_equal(colnames(X3)[pcox_penalty_factor(X3, 'pCox.int') == 0], 'A')
+
+  for (m in c('pCox.int2', 'pCox.int3')) {
+    fit_m = fit_hazard(sim, start = sim$Q, stop = sim$X1, event = sim$delta1,
+                       weights = rep(1, nrow(sim)), vars = c('A', 'Z1', 'Z2'), model = m)
+    expect_true(is.logical(fit_m$fallback))
+    if (!fit_m$fallback) expect_equal(length(fit_m$beta), 76)
+    # small samples may need the fallback (with a warning), but never an error
+    fit = expect_no_error(suppressWarnings(causalAIPWtrunc(
+      sim, covars = c('Z1', 'Z2'), time_interest = c(2, 3), time1_interest = 1.5,
+      PS_model = 'logit', trunc_model = m, time_model = m, n_boot = 0)))
+    CIF = as.matrix(fit$est[, -(1:2)])
+    expect_true(all(CIF >= 0 & CIF <= 1))
+  }
+})
+
 test_that('causalAIPWtrunc runs with trunc_model KM, which is only a model for G', {
   set.seed(9)
   sim = sim_data_trunc(n = 200)$dat
