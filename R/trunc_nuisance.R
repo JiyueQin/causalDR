@@ -122,7 +122,8 @@ breslow = function(start, stop, event, lp, weights){
 
 # the penalized Cox models (glmnet), see make_design() and pcox_penalty_factor(); a
 # function, not a constant, so that 0.make_src_trunc.R (which bundles functions) finds it
-pcox_models = function() c('pCox', 'pCox.int', 'pCox.int2', 'pCox.int3')
+pcox_models = function() c('pCox', 'pCox.int', 'pCox.int2', 'pCox.int3', 'pCox.int5', 'pCox.lin7',
+                           'pCox.cross5', 'pCox.int5.def', 'pCox.cross5.def')
 
 
 #' Design matrix for the hazard models
@@ -135,7 +136,22 @@ pcox_models = function() c('pCox', 'pCox.int', 'pCox.int2', 'pCox.int3')
 #' `Z2` and 274 with `T1` added). `model = 'pCox.int2'` and `'pCox.int3'` build the
 #' columns in the same way, with splines with 5 degrees of freedom (76 columns for
 #' `A`, `Z1`, `Z2` and 151 with `T1`), and differ from `'pCox.int'` and from each
-#' other in the penalty (see `pcox_penalty_factor()`). For `model = 'Cox.quad'`,
+#' other in the penalty (see `pcox_penalty_factor()`). `model = 'pCox.int5'` has the
+#' same columns as `'pCox.int2'` (splines with 5 degrees of freedom) under the single
+#' penalty of `'pCox.int'`, i.e., `'pCox.int'` with 5 in place of 7 degrees of
+#' freedom. `model = 'pCox.lin7'` has
+#' splines with 7 degrees of freedom and, as basic interactions, the products of the
+#' variables themselves for each pair of variables (`A:Z1`, `A:Z2`, `Z1:Z2`, and
+#' `A:T1`, `Z1:T1`, `Z2:T1` with `T1`; 18 columns for `A`, `Z1`, `Z2` and 28 with
+#' `T1`), under the single penalty of `'pCox'`. `model = 'pCox.cross5'` has splines
+#' with 5 degrees of freedom and the products of the main columns of each pair of
+#' different variables (pairwise tensor-product interactions of the spline bases),
+#' without the squares and the products within a variable of `'pCox.int5'` (46
+#' columns for `A`, `Z1`, `Z2` and 106 with `T1`), under the single penalty of
+#' `'pCox'`. `model = 'pCox.int5.def'` has the columns of `'pCox.int5'` (76 for `A`,
+#' `Z1`, `Z2` and 151 with `T1`); it differs from `'pCox.int5'` only in the
+#' cross-validation of the penalty, which uses the defaults of `cv.glmnet()` (see
+#' `fit_hazard()`). `model = 'pCox.cross5.def'` is `'pCox.cross5'` with the cross-validation of `'pCox.int5.def'`. For `model = 'Cox.quad'`,
 #' a misspecified model for simulations, every variable other than `A` and `T1` enters
 #' as its square in place of the variable itself. Otherwise each variable enters
 #' linearly. The spline knots are returned, so that the same basis can be applied to
@@ -143,8 +159,7 @@ pcox_models = function() c('pCox', 'pCox.int', 'pCox.int2', 'pCox.int3')
 #'
 #' @param dat Data frame containing the variables in `vars`.
 #' @param vars Character vector of covariate names.
-#' @param model Character scalar, `'Cox'`, `'Cox.quad'`, `'pCox'`, `'pCox.int'`,
-#'   `'pCox.int2'` or `'pCox.int3'`.
+#' @param model Character scalar, `'Cox'`, `'Cox.quad'` or one of `pcox_models()`.
 #' @param basis Named list over `vars` from a previous call on the training data,
 #'   used for prediction; each element is `NULL` (linear term) or a list with the
 #'   numeric vectors `knots` and `Boundary.knots`. If `NULL`, the basis is computed
@@ -161,7 +176,9 @@ make_design = function(dat, vars, model, basis = NULL){
     basis = map(vars, function(v){
       x = dat[[v]]
       if (model %in% pcox_models() && v != 'A' && length(unique(x)) > 5) {
-        b = splines::ns(x, df = c(pCox = 3, pCox.int = 7, pCox.int2 = 5, pCox.int3 = 5)[[model]])
+        b = splines::ns(x, df = c(pCox = 3, pCox.int = 7, pCox.int2 = 5, pCox.int3 = 5,
+                                  pCox.int5 = 5, pCox.lin7 = 7, pCox.cross5 = 5,
+                                  pCox.int5.def = 5, pCox.cross5.def = 5)[[model]])
         list(knots = attr(b, 'knots'), Boundary.knots = attr(b, 'Boundary.knots'))
       } else NULL
     })
@@ -188,21 +205,44 @@ make_design = function(dat, vars, model, basis = NULL){
   X = do.call(cbind, X_ls)
   var = unlist(map2(vars, X_ls, ~rep(.x, ncol(.y))))
   main = rep(TRUE, ncol(X))
-  if (model %in% c('pCox.int', 'pCox.int2', 'pCox.int3')) {
+  if (model %in% c('pCox.int', 'pCox.int2', 'pCox.int3', 'pCox.int5', 'pCox.cross5',
+                   'pCox.int5.def', 'pCox.cross5.def')) {
     # as in Wang et al. (2025): besides the main terms, the squares of the spline
     # columns and the pairwise products of all main columns except those between
     # two columns of the same linear variable (i.e., spline x spline, including
-    # within a variable; spline x linear; linear x linear across variables)
+    # within a variable; spline x linear; linear x linear across variables).
+    # 'pCox.cross5' and 'pCox.cross5.def': only the products of main columns of two different variables
+    # (no squares and no products within a variable), i.e., pairwise tensor-product
+    # interactions of the spline bases
     is_spline = !map_lgl(basis, is.null)[var]
     pairs = utils::combn(ncol(X), 2)
-    keep = is_spline[pairs[1, ]] | is_spline[pairs[2, ]] | var[pairs[1, ]] != var[pairs[2, ]]
+    keep = if (model %in% c('pCox.cross5', 'pCox.cross5.def')) {
+      var[pairs[1, ]] != var[pairs[2, ]]
+    } else {
+      is_spline[pairs[1, ]] | is_spline[pairs[2, ]] | var[pairs[1, ]] != var[pairs[2, ]]
+    }
     pairs = pairs[, keep, drop = F]
-    sq = which(is_spline)
+    sq = if (model %in% c('pCox.cross5', 'pCox.cross5.def')) integer(0) else which(is_spline)
     X_int = cbind(X[, sq, drop = F]^2, X[, pairs[1, ], drop = F]*X[, pairs[2, ], drop = F])
-    colnames(X_int) = c(paste0(colnames(X)[sq], '^2'),
+    # (sprintf, not paste0, which would give '^2' for no squares)
+    colnames(X_int) = c(sprintf('%s^2', colnames(X)[sq]),
                         paste0(colnames(X)[pairs[1, ]], ':', colnames(X)[pairs[2, ]]))
     var_int = c(var[sq], ifelse(var[pairs[1, ]] == var[pairs[2, ]], var[pairs[1, ]],
                                 paste0(var[pairs[1, ]], ':', var[pairs[2, ]])))
+    X = cbind(X, X_int)
+    var = c(var, var_int)
+    main = c(main, rep(FALSE, ncol(X_int)))
+  }
+  if (model == 'pCox.lin7' && length(vars) > 1) {
+    # basic interactions: the products of the variables themselves (not of their
+    # spline columns), one per pair of different variables, e.g., A:Z1, A:Z2, Z1:Z2,
+    # and A:T1, Z1:T1, Z2:T1 in the model of Lambda3
+    pairs = utils::combn(length(vars), 2)
+    X_int = sapply(seq_len(ncol(pairs)),
+                   function(j) dat[[vars[pairs[1, j]]]]*dat[[vars[pairs[2, j]]]])
+    X_int = matrix(X_int, nrow = nrow(dat))
+    var_int = paste0(vars[pairs[1, ]], ':', vars[pairs[2, ]])
+    colnames(X_int) = var_int
     X = cbind(X, X_int)
     var = c(var, var_int)
     main = c(main, rep(FALSE, ncol(X_int)))
@@ -217,8 +257,9 @@ make_design = function(dat, vars, model, basis = NULL){
 #'
 #' L2 penalty factors of the columns of a design matrix from `make_design()`, passed
 #' to `glmnet` (0 = unpenalized, 1 = the penalty lambda chosen by cross-validation).
-#' In all models the treatment (main term) is unpenalized. For `'pCox'` and
-#' `'pCox.int'`, all other columns have factor 1. With a single penalty on all
+#' In all models the treatment (main term) is unpenalized. For `'pCox'`, `'pCox.int'`,
+#' `'pCox.int5'`, `'pCox.lin7'`, `'pCox.cross5'`, `'pCox.int5.def'` and `'pCox.cross5.def'`, all other columns
+#' have factor 1. With a single penalty on all
 #' columns of `'pCox.int'`, cross-validation chooses a lambda that controls the many
 #' squares and products and thereby also shrinks the main effects toward zero (in
 #' simulations, the fitted linear predictor of `G` kept about 60-75% of the true one).
@@ -281,13 +322,18 @@ pcox_penalty_factor = function(X, model){
 #'     vectors `time` and `jump`, see `breslow()`;
 #'   * `fallback`: logical, `TRUE` if the fit of `model` failed and was replaced.
 #' @noRd
-fit_hazard = function(dat_train, start, stop, event, weights, vars, model = 'Cox'){
+fit_hazard = function(dat_train, start, stop, event, weights, vars, model = 'Cox',
+                      lambda_fix = NULL){
   keep = weights > 0
   dat_train = dat_train[keep, , drop = F]
   start = start[keep]; stop = stop[keep]; event = event[keep]; weights = weights[keep]
   design = make_design(dat_train, vars, model)
   X = design$X
   glmnet_warn = character(0)
+  glmnet_err = NULL
+  # the penalty of the fit: chosen by CV, or lambda_fix if given (NA for Cox)
+  lambda_used = NA_real_
+  fallback_to = c(pCox.int2 = 'pCox.int3', pCox.int3 = 'pCox.int')
 
   if (model %in% c('Cox', 'Cox.quad')) {
     fit = coxph(Surv(start, stop, event) ~ X, weights = weights, ties = 'breslow', timefix = F)
@@ -310,36 +356,78 @@ fit_hazard = function(dat_train, start, stop, event, weights, vars, model = 'Cox
     # raise the top of its lambda sequence (lambda_max scales with 1/factor), and
     # with it the whole sequence; the sequence of the standard penalty (factor 1 on
     # all columns except A, as in 'pCox.int') is used instead
-    lambda_seq = NULL
-    if (model == 'pCox.int3') {
-      lambda_seq = suppressWarnings(glmnet::glmnet(
-        X, Surv(start, stop, event), family = 'cox', alpha = 0, weights = weights,
-        nlambda = 20, lambda.min.ratio = 1e-3,
-        penalty.factor = pcox_penalty_factor(X, 'pCox.int'), cox.ties = 'breslow'))$lambda
-    }
-    cv_fit = withCallingHandlers(
-      glmnet::cv.glmnet(X, Surv(start, stop, event), family = 'cox',
-                        alpha = 0, weights = weights, nfolds = 5,
-                        nlambda = 20, lambda.min.ratio = 1e-3, lambda = lambda_seq,
-                        penalty.factor = penalty_factor,
-                        # Breslow ties, as in coxph() above and breslow()
-                        cox.ties = 'breslow'),
-      warning = function(cond){
+    fit_glmnet = function(){
+      muffle = function(cond){
         if (grepl('did not converge', conditionMessage(cond))) invokeRestart('muffleWarning')
-        # other glmnet warnings are shown, and recorded for the fallback message below
         glmnet_warn <<- c(glmnet_warn, conditionMessage(cond))
-      })
-    # the muffling above relies on CV not selecting the small-lambda end of the path
-    if (cv_fit$lambda.min == min(cv_fit$lambda)) {
-      warning('pCox: CV selected the smallest lambda on the path, where glmnet may ',
-              'not have converged; the fit is nearly unpenalized, consider ',
-              'model = "Cox".', call. = FALSE)
+      }
+      # frozen tuning (boot_freeze_tuning in causalAIPWtrunc()): no CV, the penalty is
+      # lambda_fix, reached by a short path from 1000 lambda_fix for warm starts
+      if (!is.null(lambda_fix)) {
+        path = lambda_fix*exp(seq(log(1000), 0, length.out = 20))
+        fit_fix = withCallingHandlers(
+          glmnet::glmnet(X, Surv(start, stop, event), family = 'cox', alpha = 0,
+                         weights = weights, lambda = path,
+                         penalty.factor = penalty_factor, cox.ties = 'breslow'),
+          warning = muffle)
+        lambda_used <<- lambda_fix
+        return(as.vector(stats::coef(fit_fix, s = lambda_fix)))
+      }
+      lambda_seq = NULL
+      if (model == 'pCox.int3') {
+        lambda_seq = suppressWarnings(glmnet::glmnet(
+          X, Surv(start, stop, event), family = 'cox', alpha = 0, weights = weights,
+          nlambda = 20, lambda.min.ratio = 1e-3,
+          penalty.factor = pcox_penalty_factor(X, 'pCox.int'), cox.ties = 'breslow'))$lambda
+      }
+      # in a bootstrap sample with boot_subject_folds (see causalAIPWtrunc()), the CV
+      # folds are folds of subjects, so that the copies of a subject fall in the same
+      # fold; otherwise cv.glmnet() forms the folds by row
+      # 'pCox.int5.def' and 'pCox.cross5.def': the defaults of cv.glmnet() (10 folds, nlambda = 100 and the
+      # default lambda.min.ratio, 1e-4 when n > p and 0.01 otherwise); the other
+      # models use 5 folds and the short path below
+      default_cv = model %in% c('pCox.int5.def', 'pCox.cross5.def')
+      nfolds = if (default_cv) 10 else 5
+      path_args = if (default_cv) list() else list(nlambda = 20, lambda.min.ratio = 1e-3)
+      foldid = NULL
+      if ('.subject' %in% names(dat_train)) {
+        subjects = unique(dat_train$.subject)
+        folds_subject = sample(rep(1:nfolds, length.out = length(subjects)))
+        foldid = folds_subject[match(dat_train$.subject, subjects)]
+      }
+      cv_fit = withCallingHandlers(
+        do.call(glmnet::cv.glmnet, c(list(
+          X, Surv(start, stop, event), family = 'cox',
+          alpha = 0, weights = weights, nfolds = nfolds, foldid = foldid,
+          lambda = lambda_seq, penalty.factor = penalty_factor,
+          # Breslow ties, as in coxph() above and breslow()
+          cox.ties = 'breslow'), path_args)),
+        warning = function(cond){
+          if (grepl('did not converge', conditionMessage(cond))) invokeRestart('muffleWarning')
+          # other glmnet warnings are shown, and recorded for the fallback message below
+          glmnet_warn <<- c(glmnet_warn, conditionMessage(cond))
+        })
+      # the muffling above relies on CV not selecting the small-lambda end of the path
+      if (cv_fit$lambda.min == min(cv_fit$lambda)) {
+        warning('pCox: CV selected the smallest lambda on the path, where glmnet may ',
+                'not have converged; the fit is nearly unpenalized, consider ',
+                'model = "Cox".', call. = FALSE)
+      }
+      lambda_used <<- cv_fit$lambda.min
+      as.vector(stats::coef(cv_fit, s = 'lambda.min'))
     }
-    beta = as.vector(stats::coef(cv_fit, s = 'lambda.min'))
+    # glmnet can also stop with an error (e.g., 'inner loop 1; cannot correct step
+    # size' in cox.fit(), on the full sample or on one of the CV folds); for a model
+    # with a fallback, this is one more reason to fall back (below)
+    beta = tryCatch(fit_glmnet(), error = function(e){
+      if (!model %in% names(fallback_to)) stop(e)
+      glmnet_err <<- conditionMessage(e)
+      rep(NA_real_, ncol(X))
+    })
   }
   names(beta) = colnames(X)
   lp = as.vector(X %*% beta)
-  base_cumhaz = breslow(start, stop, event, lp, weights)
+  base_cumhaz = if (is.null(glmnet_err)) breslow(start, stop, event, lp, weights) else list(jump = NA_real_)
   # Fallback. With the main columns unpenalized ('pCox.int2'), glmnet must fit these
   # columns alone at the first lambda, starting from 0, and in some samples (about
   # 1-3% of the fits in simulations at n = 500, mostly bootstrap samples) it does not
@@ -348,18 +436,19 @@ fit_hazard = function(dat_train, start, stop, event, weights, vars, model = 'Cox
   # jumps not finite), although coxph() fits the same main columns without problems.
   # Such a fit is refitted with 'pCox.int3' (the same columns, factor 0.001 on the
   # main columns, which never failed in these simulations), and a failing
-  # 'pCox.int3' fit with 'pCox.int', with a warning. A divergence that does not
-  # overflow exp(lp) is not detected.
-  fallback_to = c(pCox.int2 = 'pCox.int3', pCox.int3 = 'pCox.int')
+  # 'pCox.int3' fit with 'pCox.int', with a warning. A glmnet error is a failure too.
+  # A divergence that does not overflow exp(lp) is not detected.
   if (model %in% names(fallback_to)) {
-    reasons = c(nonfinite_beta = !all(is.finite(beta)),
-                overflow_lp = !all(is.finite(exp(lp))),
-                nonfinite_jump = !all(is.finite(base_cumhaz$jump)),
-                empty_model = all(beta == 0))
+    reasons = if (!is.null(glmnet_err)) c(glmnet_error = TRUE) else
+      c(nonfinite_beta = !all(is.finite(beta)),
+        overflow_lp = !all(is.finite(exp(lp))),
+        nonfinite_jump = !all(is.finite(base_cumhaz$jump)),
+        empty_model = all(beta == 0))
     if (any(reasons)) {
       warning(model, ': the fit failed (', paste(vars, collapse = ', '), '; ',
               length(event), ' rows, ', sum(event), ' events; reason: ',
               paste(names(reasons)[reasons], collapse = '+'),
+              if (!is.null(glmnet_err)) paste0(' "', glmnet_err, '"'),
               sprintf('; lp range %.3g', suppressWarnings(diff(range(lp)))),
               '; glmnet warnings: ',
               if (length(glmnet_warn)) paste(unique(substr(glmnet_warn, 1, 60)), collapse = ' | ') else 'none',
@@ -371,7 +460,7 @@ fit_hazard = function(dat_train, start, stop, event, weights, vars, model = 'Cox
     }
   }
   list(beta = beta, var = attr(X, 'var'), basis = design$basis, vars = vars,
-       model = model, base_cumhaz = base_cumhaz, fallback = FALSE)
+       model = model, base_cumhaz = base_cumhaz, fallback = FALSE, lambda = lambda_used)
 }
 
 
@@ -389,7 +478,11 @@ fit_hazard = function(dat_train, start, stop, event, weights, vars, model = 'Cox
 #' @noRd
 predict_lp = function(fit, dat_predict, vars = fit$vars){
   X = make_design(dat_predict, fit$vars, fit$model, fit$basis)$X
-  keep = attr(X, 'var') %in% vars
+  # a product column of two variables has the label '<v1>:<v2>' (see make_design());
+  # it is kept if both variables are in vars, so that the default vars = fit$vars
+  # keeps all columns. (Before this was fixed, the product columns of two different
+  # variables were dropped at prediction, although they were fitted.)
+  keep = map_lgl(strsplit(attr(X, 'var'), ':', fixed = TRUE), ~all(.x %in% vars))
   as.vector(X[, keep, drop = F] %*% fit$beta[keep])
 }
 
@@ -484,7 +577,7 @@ eval_S_D = function(S_D_fit, t_eval, A){
 #'   the Kaplan-Meier estimates of `P(tau0 - Q > s | a)` at these times (`surv`). An
 #'   arm without subjects has empty vectors, i.e., `G(t | a) = 1` for all `t`.
 #' @noRd
-fit_G = function(dat_train, weights, S_D_fit, Zs, model, tau0, S_min){
+fit_G = function(dat_train, weights, S_D_fit, Zs, model, tau0, S_min, lambda_fix = NULL){
   idx = dat_train$Delta == 1
   dat = dat_train[idx, , drop = F]
   weights_G = weights[idx]/pmax(eval_S_D(S_D_fit, dat$X1 - dat$Q, dat$A), S_min)
@@ -502,7 +595,7 @@ fit_G = function(dat_train, weights, S_D_fit, Zs, model, tau0, S_min){
   }
   G_fit = fit_hazard(dat, start = tau0 - dat$X1, stop = tau0 - dat$Q,
                      event = rep(1, nrow(dat)), weights = weights_G,
-                     vars = c('A', Zs), model = model)
+                     vars = c('A', Zs), model = model, lambda_fix = lambda_fix)
   G_fit$tau0 = tau0
   G_fit
 }
@@ -636,7 +729,8 @@ eval_G_KM = function(G_fit, dat_predict, t_eval, on_grid = F){
 #'   `best_tree`, an integer scalar, the number of trees selected by
 #'   cross-validation.
 #' @noRd
-fit_PS = function(dat_train, weights, S_D_fit, G_fit, Zs, model, S_min, G_min){
+fit_PS = function(dat_train, weights, S_D_fit, G_fit, Zs, model, S_min, G_min,
+                  n_trees_fix = NULL){
   idx = dat_train$Delta == 1
   dat = dat_train[idx, , drop = F]
   weights_PS = weights[idx]/pmax(eval_G(G_fit, dat, dat$X1), G_min)/
@@ -659,6 +753,16 @@ fit_PS = function(dat_train, weights, S_D_fit, G_fit, Zs, model, S_min, G_min){
     # after every iteration; gbm.perf() picks the minimizer of the averaged curve as
     # best_tree. Only the number of trees is tuned.
     #
+    # frozen tuning (boot_freeze_tuning in causalAIPWtrunc()): n_trees_fix trees,
+    # without CV
+    if (!is.null(n_trees_fix)) {
+      utils::capture.output(suppressMessages(
+        PS_fit <- gbm::gbm(A ~ ., data = dat, distribution = 'bernoulli',
+                           n.trees = n_trees_fix, interaction.depth = 2, shrinkage = 0.01,
+                           weights = weights_PS, n.cores = 1, verbose = F)))
+      PS_fit$best_tree = n_trees_fix
+      return(PS_fit)
+    }
     # gbm prints the cross-validation progress even when verbose = FALSE
     utils::capture.output(suppressMessages(
       PS_fit <- gbm::gbm(A ~ ., data = dat, distribution = 'bernoulli',
@@ -753,7 +857,7 @@ predict_PS_trunc = function(PS_fit, dat_predict, Zs, model){
 #' @noRd
 nuisance_trunc_fit_predict = function(dat_train, dat_predict, grid, weights_train, Zs,
                                       PS_model, trunc_model, time_model,
-                                      S_min, G_min){
+                                      S_min, G_min, tuning = NULL){
   n_pred = nrow(dat_predict)
   m = length(grid)
   tau0 = max(grid) + 1
@@ -762,11 +866,13 @@ nuisance_trunc_fit_predict = function(dat_train, dat_predict, grid, weights_trai
   S_D_fit = fit_S_D(dat_train, weights_train)
 
   # truncation distribution G(t | A, Z)
-  G_fit = fit_G(dat_train, weights_train, S_D_fit, Zs, trunc_model, tau0, S_min)
+  G_fit = fit_G(dat_train, weights_train, S_D_fit, Zs, trunc_model, tau0, S_min,
+                lambda_fix = tuning$G)
   G_grid = eval_G(G_fit, dat_predict, grid, on_grid = T)
 
   # propensity score
-  PS_fit = fit_PS(dat_train, weights_train, S_D_fit, G_fit, Zs, PS_model, S_min, G_min)
+  PS_fit = fit_PS(dat_train, weights_train, S_D_fit, G_fit, Zs, PS_model, S_min, G_min,
+                  n_trees_fix = tuning$trees)
   PS = predict_PS_trunc(PS_fit, dat_predict, Zs, PS_model)
 
   # Lambda1 and Lambda2: cumulative cause-specific hazards of T, left truncated by Q.
@@ -775,10 +881,13 @@ nuisance_trunc_fit_predict = function(dat_train, dat_predict, grid, weights_trai
   predict_Lambda_cause = function(j){
     fit = fit_hazard(dat_train, start = dat_train$Q, stop = dat_train$X1,
                      event = 1*(dat_train$status == j), weights = weights_train,
-                     vars = c('A', Zs), model = time_model)
+                     vars = c('A', Zs), model = time_model,
+                     lambda_fix = tuning[[paste0('Lambda', j)]])
+    lambda_cause[j] <<- fit$lambda
     base_grid = cum_step(fit$base_cumhaz$time, fit$base_cumhaz$jump, grid)
     map(0:1, ~exp(predict_lp(fit, mutate(dat_predict, A = .x))) %o% base_grid)
   }
+  lambda_cause = c(NA_real_, NA_real_)
   Lambda1 = predict_Lambda_cause(1)
   Lambda2 = predict_Lambda_cause(2)
 
@@ -794,9 +903,10 @@ nuisance_trunc_fit_predict = function(dat_train, dat_predict, grid, weights_trai
   dat3 = mutate(dat_train[in_Lambda3_fit, , drop = F], T1 = X1)
   Lambda3_fit = fit_hazard(dat3, start = dat3$X1, stop = dat3$X2, event = dat3$delta2,
                       weights = weights_train[in_Lambda3_fit], vars = c('A', Zs, 'T1'),
-                      model = time_model)
+                      model = time_model, lambda_fix = tuning$Lambda3)
   B3 = cum_step(Lambda3_fit$base_cumhaz$time, Lambda3_fit$base_cumhaz$jump, grid)
-  if (time_model %in% c('pCox.int', 'pCox.int2', 'pCox.int3')) {
+  if (time_model %in% c('pCox.int', 'pCox.int2', 'pCox.int3', 'pCox.int5', 'pCox.lin7',
+                        'pCox.cross5', 'pCox.int5.def', 'pCox.cross5.def')) {
     # T1 interacts with (A, Z), so lp3(u, a, z) is computed at every grid point u,
     # in chunks of grid points to limit the size of the design matrix
     lp3 = map(0:1, function(a){
@@ -834,7 +944,13 @@ nuisance_trunc_fit_predict = function(dat_train, dat_predict, grid, weights_trai
        Lambda1 = Lambda1, Lambda2 = Lambda2,
        lp3 = lp3,
        B3 = matrix(B3, n_pred, m, byrow = T),
-       S_D_X1 = pmax(S_D_X1, S_min), S_D_t = pmax(S_D_t, S_min), S_D_X3tilde = pmax(S_D_X3tilde, S_min))
+       S_D_X1 = pmax(S_D_X1, S_min), S_D_t = pmax(S_D_t, S_min), S_D_X3tilde = pmax(S_D_X3tilde, S_min),
+       # the tuning of the fits: the penalty of the pCox-type models (NA otherwise)
+       # and the number of trees of gbm (NA otherwise), see boot_freeze_tuning
+       tuning = list(G = if (is.null(G_fit$lambda)) NA_real_ else G_fit$lambda,
+                     Lambda1 = lambda_cause[1], Lambda2 = lambda_cause[2],
+                     Lambda3 = Lambda3_fit$lambda,
+                     trees = if (PS_model == 'gbm') PS_fit$best_tree else NA_real_))
 }
 
 
@@ -873,25 +989,41 @@ nuisance_trunc_fit_predict = function(dat_train, dat_predict, grid, weights_trai
 nuisance_trunc = function(data, grid, weights, Zs,
                           PS_model = 'logit', trunc_model = 'Cox', time_model = 'Cox',
                           crossfit = F, k = 5, shuffle = T,
-                          PS_min = 0.1, S_min = 0.05, G_min = 0.01, silent = T){
+                          PS_min = 0.1, S_min = 0.05, G_min = 0.01, silent = T,
+                          tuning = NULL){
   start_time = Sys.time()
   n = nrow(data)
 
   if (!crossfit) {
     if (!silent) message('Fitting nuisance models on the whole sample')
     nuisance = nuisance_trunc_fit_predict(data, data, grid, weights, Zs,
-                                      PS_model, trunc_model, time_model, S_min, G_min)
+                                      PS_model, trunc_model, time_model, S_min, G_min,
+                                      tuning)
+    nuisance$tuning = list(nuisance$tuning)
   } else {
-    folds = cut(1:n, breaks = k, labels = F)
-    if (shuffle) folds = sample(folds, length(folds))
+    if (!'.subject' %in% names(data)) {
+      folds = cut(1:n, breaks = k, labels = F)
+      if (shuffle) folds = sample(folds, length(folds))
+    } else {
+      # bootstrap sample with boot_subject_folds (see causalAIPWtrunc()): folds of
+      # subjects, so that the copies of a subject fall in the same fold
+      subjects = unique(data$.subject)
+      folds_subject = cut(seq_along(subjects), breaks = k, labels = F)
+      if (shuffle) folds_subject = sample(folds_subject, length(folds_subject))
+      folds = folds_subject[match(data$.subject, subjects)]
+    }
     fold_ls = map(1:k, function(fold){
       if (!silent) message('Cross-fitting fold: ', fold)
       infold = folds == fold
       nuisance_trunc_fit_predict(dat_train = data[!infold, , drop = F],
                                  dat_predict = data[infold, , drop = F], grid,
                                  weights_train = weights[!infold], Zs,
-                                 PS_model, trunc_model, time_model, S_min, G_min)
+                                 PS_model, trunc_model, time_model, S_min, G_min,
+                                 tuning)
     })
+    # the tuning of each fold, a list over the folds; not stacked below
+    tuning_folds = map(fold_ls, ~.x$tuning)
+    fold_ls = map(fold_ls, function(f){ f$tuning = NULL; f })
     # put the out-of-fold predictions back in the original order
     stack_folds = function(get_piece){
       pieces = map(fold_ls, get_piece)
@@ -918,11 +1050,14 @@ nuisance_trunc = function(data, grid, weights, Zs,
         nuisance[[name]] = stack_folds(function(f) f[[name]])
       }
     }
+    nuisance$tuning = tuning_folds
   }
 
   nuisance$PS = pmin(pmax(nuisance$PS, PS_min), 1 - PS_min)
-  has_NA = map_lgl(nuisance, ~if (is.list(.x)) any(map_lgl(.x, anyNA)) else anyNA(.x))
-  if (any(has_NA)) stop('Nuisance estimates contain NA: ', paste(names(nuisance)[has_NA], collapse = ', '))
+  # tuning is NA for the models without tuning, and is not checked
+  has_NA = map_lgl(nuisance[names(nuisance) != 'tuning'],
+                   ~if (is.list(.x)) any(map_lgl(.x, anyNA)) else anyNA(.x))
+  if (any(has_NA)) stop('Nuisance estimates contain NA: ', paste(names(has_NA)[has_NA], collapse = ', '))
   nuisance$runtime = round(Sys.time() - start_time, 2)
   nuisance
 }

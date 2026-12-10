@@ -601,7 +601,8 @@ causalAIPWtrunc_est = function(data, Zs, estimand, time_interest, time1_interest
                                crossfit, k, weights, shuffle,
                                PS_min, S_min, G_min, CIF_epsilon,
                                add_IPW, add_naive_est, name,
-                               add_trans, silent, add_contrast, trunc_aug = TRUE){
+                               add_trans, silent, add_contrast, trunc_aug = TRUE,
+                               tuning = NULL){
   start_time = Sys.time()
   grid = sort(unique(c(data$Q, data$X1, data$X2)))
   if (is.null(time_interest)) time_interest = grid[grid > 0]
@@ -609,7 +610,7 @@ causalAIPWtrunc_est = function(data, Zs, estimand, time_interest, time1_interest
   kmax = max(1, findInterval(max(c(time_interest, time1_interest)), grid))
 
   nuisance = nuisance_trunc(data, grid, weights, Zs, PS_model, trunc_model, time_model,
-                        crossfit, k, shuffle, PS_min, S_min, G_min, silent)
+                        crossfit, k, shuffle, PS_min, S_min, G_min, silent, tuning)
   if (!silent) message('Estimate nuisance parameters: completed in ',
                        format(nuisance$runtime))
 
@@ -729,20 +730,42 @@ causalAIPWtrunc_est = function(data, Zs, estimand, time_interest, time1_interest
 #'   \code{"pCox.int2"} and penalized 1000 times less than the other columns in
 #'   \code{"pCox.int3"}, and the squares, the products and, for \eqn{\Lambda_3}, the
 #'   spline columns of the non-terminal event time penalized; a \code{"pCox.int2"} fit
-#'   that fails to converge is replaced by the \code{"pCox.int3"} fit, with a warning)
+#'   that fails to converge is replaced by the \code{"pCox.int3"} fit, with a warning),
+#'   \code{"pCox.int5"} (as \code{"pCox.int"}, with splines with 5 degrees of freedom,
+#'   i.e., the regressors of \code{"pCox.int2"} under the single penalty of
+#'   \code{"pCox.int"}: 76 regressors for \eqn{(A, Z_1, Z_2)} and 151 for
+#'   \eqn{\Lambda_3}),
+#'   \code{"pCox.lin7"} (as \code{"pCox"}, with splines with 7 degrees of freedom and
+#'   the products of the variables themselves for each pair of variables, e.g.,
+#'   \eqn{A Z_1}, \eqn{A Z_2}, \eqn{Z_1 Z_2}, under a single penalty),
+#'   \code{"pCox.cross5"} (as \code{"pCox"}, with splines with 5 degrees of freedom
+#'   and the products of the regressors of each pair of different variables, i.e.,
+#'   pairwise tensor-product interactions of the spline bases, without squares,
+#'   under a single penalty: 46 regressors for \eqn{(A, Z_1, Z_2)} and 106 for
+#'   \eqn{\Lambda_3}),
+#'   \code{"pCox.int5.def"} (the regressors and penalty of \code{"pCox.int5"}, with the
+#'   penalty chosen by \code{cv.glmnet()} with its defaults: 10 folds, 100 values of
+#'   lambda and the default \code{lambda.min.ratio}; the other penalized Cox models use
+#'   5 folds and 20 values of lambda down to \code{1e-3} times the largest),
+#'   \code{"pCox.cross5.def"} (the regressors and penalty of \code{"pCox.cross5"},
+#'   with the penalty chosen as in \code{"pCox.int5.def"})
 #'   or \code{"KM"} (the inverse probability of censoring weighted product-limit
 #'   estimator on the reversed time scale within each treatment group, which ignores
 #'   the covariates, i.e., assumes \eqn{G(t \mid A, Z) = G(t \mid A)}).
 #' @param time_model Character scalar, the model for the cumulative transition rates:
 #'   \code{"Cox"}, \code{"Cox.quad"}, \code{"pCox"}, \code{"pCox.int"},
-#'   \code{"pCox.int2"} or \code{"pCox.int3"}, described under \code{trunc_model}. In
+#'   \code{"pCox.int2"}, \code{"pCox.int3"}, \code{"pCox.int5"}, \code{"pCox.lin7"} or
+#'   \code{"pCox.cross5"}, \code{"pCox.int5.def"} or \code{"pCox.cross5.def"}, described under
+#'   \code{trunc_model}. In
 #'   \code{"Cox.quad"}, the non-terminal event time in the model for
 #'   \eqn{\Lambda_3} enters linearly.
 #' @param k Integer scalar, the number of folds for cross-fitting, between 2 and
 #'   \code{nrow(data)}.
 #' @param crossfit Logical scalar or \code{"auto"} (default). \code{"auto"} cross-fits
 #'   all nuisance models when any of them is \code{"gbm"} or a penalized Cox model
-#'   (\code{"pCox"}, \code{"pCox.int"}, \code{"pCox.int2"} or \code{"pCox.int3"}).
+#'   (\code{"pCox"}, \code{"pCox.int"}, \code{"pCox.int2"}, \code{"pCox.int3"},
+#'   \code{"pCox.int5"}, \code{"pCox.lin7"}, \code{"pCox.cross5"},
+#'   \code{"pCox.int5.def"} or \code{"pCox.cross5.def"}).
 #' @param weights Optional nonnegative numeric vector of observation weights, one per
 #'   row of \code{data}; if \code{NULL}, all weights are 1.
 #' @param shuffle Logical scalar; if \code{TRUE}, rows are shuffled before forming
@@ -771,6 +794,21 @@ causalAIPWtrunc_est = function(data, Zs, estimand, time_interest, time1_interest
 #' @param n_boot Integer scalar, the number of bootstrap replicates; \code{0} skips
 #'   inference.
 #' @param boot_raw Logical scalar; if \code{TRUE}, returns the raw bootstrap replicates.
+#' @param boot_subject_folds Logical scalar; if \code{TRUE}, the folds within each
+#'   bootstrap sample are formed by subject, so that the copies of a subject drawn
+#'   more than once fall in the same fold: the cross-fitting folds and the
+#'   cross-validation folds of the penalized Cox models (\code{"pCox"},
+#'   \code{"pCox.int"}, ...). Otherwise (default) the folds are formed by row, and
+#'   copies of a subject can be used both to fit and to evaluate a nuisance model.
+#'   The cross-validation of \code{"gbm"} is formed by row in either case. The point
+#'   estimate is not affected.
+#' @param boot_freeze_tuning Logical scalar; if \code{TRUE}, the tuning parameters chosen
+#'   by cross-validation on the original sample are reused in every bootstrap sample,
+#'   without cross-validation: the penalty of each penalized Cox model (of \eqn{G},
+#'   \eqn{\Lambda_1}, \eqn{\Lambda_2} and \eqn{\Lambda_3}, the geometric mean over the
+#'   cross-fitting folds) and the number of trees of \code{"gbm"} (the median over
+#'   the folds, rounded). Otherwise (default) they are chosen again in each bootstrap
+#'   sample. The point estimate is not affected.
 #' @param alpha Numeric scalar in \eqn{(0, 1)}, the significance level of the
 #'   confidence intervals.
 #' @param seed Optional integer scalar, the random seed.
@@ -822,9 +860,16 @@ causalAIPWtrunc = function(data, Q = 'Q', X1 = 'X1', X2 = 'X2',
                            CIF_epsilon = 1e-6, trunc_aug = TRUE,
                            add_IPW = F, add_naive_est = F,
                            n_boot = 100, boot_raw = F, alpha = 0.05,
+                           boot_subject_folds = FALSE, boot_freeze_tuning = FALSE,
                            seed = NULL, name = NULL, CI_raw = F, silent = T,
                            add_contrast = F, parallel = F, n_cores = NULL){
   if (!is.null(seed)) set.seed(seed)
+  if (!isTRUE(boot_subject_folds) && !isFALSE(boot_subject_folds)) {
+    stop('boot_subject_folds should be TRUE or FALSE!')
+  }
+  if (!isTRUE(boot_freeze_tuning) && !isFALSE(boot_freeze_tuning)) {
+    stop('boot_freeze_tuning should be TRUE or FALSE!')
+  }
   if (!is.data.frame(data)) stop('Input dataset should be a dataframe!')
   check_option = function(value, arg, choices){
     if (length(value) != 1 || !value %in% choices) {
@@ -832,8 +877,8 @@ causalAIPWtrunc = function(data, Q = 'Q', X1 = 'X1', X2 = 'X2',
     }
   }
   check_option(PS_model, 'PS_model', c('logit', 'logit.quad', 'gbm'))
-  check_option(trunc_model, 'trunc_model', c('Cox', 'Cox.quad', 'pCox', 'pCox.int', 'pCox.int2', 'pCox.int3', 'KM'))
-  check_option(time_model, 'time_model', c('Cox', 'Cox.quad', 'pCox', 'pCox.int', 'pCox.int2', 'pCox.int3'))
+  check_option(trunc_model, 'trunc_model', c('Cox', 'Cox.quad', pcox_models(), 'KM'))
+  check_option(time_model, 'time_model', c('Cox', 'Cox.quad', pcox_models()))
   estimand = expand_estimand(estimand)
   if (is.null(time1_interest) && any(c('CIF3', 'CIF3_conditional') %in% estimand)) {
     stop('Please specify time to non-terminal event (time1_interest) for CIF3!')
@@ -878,21 +923,41 @@ causalAIPWtrunc = function(data, Q = 'Q', X1 = 'X1', X2 = 'X2',
   }
   if (!is.null(time1_interest)) time1_interest = sort(time1_interest)
 
-  est_fun = function(dat, dat_weights){
+  est_fun = function(dat, dat_weights, tuning = NULL){
     causalAIPWtrunc_est(dat, Zs, estimand, time_interest, time1_interest,
                         PS_model, trunc_model, time_model,
                         crossfit, k, dat_weights, shuffle, PS_min, S_min, G_min,
                         CIF_epsilon, add_IPW, add_naive_est, name, add_trans, silent,
-                        add_contrast, trunc_aug)
+                        add_contrast, trunc_aug, tuning)
   }
   fit = est_fun(data, weights)
   est = fit$est
+
+  # with boot_freeze_tuning, the tuning of the original fit, summarized over the
+  # cross-fitting folds (NULL for the models without tuning), for the bootstrap
+  boot_tuning = NULL
+  if (boot_freeze_tuning) {
+    tun = fit$nuisance$tuning
+    summ = function(x, f) { x = unlist(x); if (all(is.na(x))) NULL else f(x[!is.na(x)]) }
+    boot_tuning = list(
+      G = summ(map(tun, 'G'), function(x) exp(mean(log(x)))),
+      Lambda1 = summ(map(tun, 'Lambda1'), function(x) exp(mean(log(x)))),
+      Lambda2 = summ(map(tun, 'Lambda2'), function(x) exp(mean(log(x)))),
+      Lambda3 = summ(map(tun, 'Lambda3'), function(x) exp(mean(log(x)))),
+      trees = summ(map(tun, 'trees'), function(x) round(stats::median(x))))
+  }
 
   est_se = NULL
   if (n_boot > 0) {
     boot_one = function(i){
       boot_index = sample(1:n, n, replace = T)
-      cbind(boot_id = i, est_fun(data[boot_index, ], weights[boot_index])$est)
+      dat_boot = data[boot_index, ]
+      # with boot_subject_folds, the copies of a subject in the bootstrap sample are
+      # kept in the same fold, for cross-fitting and for the CV of the pCox-type
+      # models: the column .subject (the original row) is read by nuisance_trunc()
+      # and fit_hazard()
+      if (boot_subject_folds) dat_boot$.subject = boot_index
+      cbind(boot_id = i, est_fun(dat_boot, weights[boot_index], boot_tuning)$est)
     }
     if (parallel) {
       if (is.null(n_cores)) n_cores = parallel::detectCores()

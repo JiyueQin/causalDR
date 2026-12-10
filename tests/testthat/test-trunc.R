@@ -451,3 +451,176 @@ test_that('breslow handles event times that differ only beyond 15 digits', {
   expect_equal(bh$time, stop[1:3])
   expect_equal(bh$jump, c(1/4, 1/3, 1/2))
 })
+
+test_that("boot_subject_folds keeps the copies of a subject in one fold and leaves the point estimate unchanged", {
+  set.seed(11)
+  d = sim_data_trunc(n = 200)$dat
+  fit = function(subj) suppressWarnings(causalAIPWtrunc(
+    d, covars = c('Z1', 'Z2'), time_interest = c(1.5, 2), time1_interest = 1.5,
+    PS_model = 'logit', trunc_model = 'pCox', time_model = 'pCox', n_boot = 2,
+    boot_raw = TRUE, seed = 3, boot_subject_folds = subj))
+  a = fit(FALSE); b = fit(TRUE)
+  expect_equal(a$est, b$est)
+  expect_equal(nrow(a$est_se), nrow(b$est_se))
+  expect_error(fit(NA), 'boot_subject_folds')
+
+  # CV folds of a bootstrap sample with .subject: one fold per subject
+  idx = sample(nrow(d), nrow(d), replace = TRUE)
+  db = d[idx, ]
+  db$.subject = idx
+  # record the foldid that fit_hazard() passes to cv.glmnet()
+  rec = new.env()
+  trace(glmnet::cv.glmnet, bquote(assign('foldid', foldid, envir = .(rec))),
+        print = FALSE, where = asNamespace('glmnet'))
+  on.exit(untrace(glmnet::cv.glmnet, where = asNamespace('glmnet')), add = TRUE)
+  fit_hazard(db, db$Q, db$X1, db$delta1, rep(1, nrow(db)), c('A', 'Z1', 'Z2'), 'pCox')
+  expect_length(rec$foldid, nrow(db))
+  expect_true(all(tapply(rec$foldid, db$.subject, function(z) length(unique(z))) == 1))
+})
+
+test_that("predict_lp() uses all fitted columns, including products of two variables", {
+  set.seed(21)
+  d = sim_data_trunc(n = 300)$dat
+  for (m in c('pCox', 'pCox.int', 'pCox.int3', 'pCox.int5', 'pCox.lin7', 'pCox.cross5', 'pCox.cross5.def')) {
+    f = suppressWarnings(fit_hazard(d, d$Q, d$X1, d$delta1, rep(1, nrow(d)),
+                                    c('A', 'Z1', 'Z2'), m))
+    X = make_design(d, f$vars, f$model, f$basis)$X
+    expect_equal(predict_lp(f, d), as.vector(X %*% f$beta), tolerance = 1e-10)
+  }
+})
+
+test_that("pCox.int5 has the 5-df pCox.int columns under the single penalty", {
+  set.seed(23)
+  d = sim_data_trunc(n = 300)$dat
+  d$T1 = d$X1
+  X = make_design(d, c('A', 'Z1', 'Z2'), 'pCox.int5')$X
+  # 11 main columns (A and 5 + 5 spline columns), 10 squares, choose(11, 2) = 55 products
+  expect_equal(ncol(X), 76)
+  expect_equal(unname(X), unname(make_design(d, c('A', 'Z1', 'Z2'), 'pCox.int2')$X))
+  expect_equal(pcox_penalty_factor(X, 'pCox.int5'), ifelse(attr(X, 'var') == 'A', 0, 1))
+  expect_equal(ncol(make_design(d, c('A', 'Z1', 'Z2', 'T1'), 'pCox.int5')$X), 151)
+  fit = suppressWarnings(causalAIPWtrunc(d, covars = c('Z1', 'Z2'), time_interest = c(1.5, 2),
+          time1_interest = 1.5, PS_model = 'logit', trunc_model = 'pCox.int5',
+          time_model = 'pCox.int5', n_boot = 0))
+  expect_true(all(is.finite(as.matrix(fit$est[, -1]))))
+})
+
+test_that("pCox.cross5 has 5-df splines and the products across variables only", {
+  set.seed(24)
+  d = sim_data_trunc(n = 300)$dat
+  d$T1 = d$X1
+  X = make_design(d, c('A', 'Z1', 'Z2'), 'pCox.cross5')$X
+  # 11 main columns, A x Z1 (5), A x Z2 (5), Z1 x Z2 (25)
+  expect_equal(ncol(X), 11 + 5 + 5 + 25)
+  var = attr(X, 'var')
+  expect_equal(sum(!attr(X, 'main')), 35)
+  expect_true(all(grepl(':', var[!attr(X, 'main')])))   # no squares, no within-variable products
+  expect_equal(unname(X[, 'Z1_ns2:Z2_ns3']), unname(X[, 'Z1_ns2']*X[, 'Z2_ns3']))
+  # the cross-variable columns are those of pCox.int5
+  X5 = make_design(d, c('A', 'Z1', 'Z2'), 'pCox.int5')$X
+  expect_equal(unname(X[, colnames(X)]), unname(X5[, colnames(X)]))
+  expect_equal(pcox_penalty_factor(X, 'pCox.cross5'), ifelse(var == 'A', 0, 1))
+  # with T1: 16 main columns, A x (Z1, Z2, T1) 15, three spline x spline blocks 75
+  expect_equal(ncol(make_design(d, c('A', 'Z1', 'Z2', 'T1'), 'pCox.cross5')$X), 106)
+  fit = suppressWarnings(causalAIPWtrunc(d, covars = c('Z1', 'Z2'), time_interest = c(1.5, 2),
+          time1_interest = 1.5, PS_model = 'logit', trunc_model = 'pCox.cross5',
+          time_model = 'pCox.cross5', n_boot = 0))
+  expect_true(all(is.finite(as.matrix(fit$est[, -1]))))
+})
+
+test_that("pCox.int5.def has the pCox.int5 columns and uses the cv.glmnet defaults", {
+  set.seed(25)
+  d = sim_data_trunc(n = 300)$dat
+  X = make_design(d, c('A', 'Z1', 'Z2'), 'pCox.int5.def')$X
+  expect_equal(ncol(X), 76)
+  expect_equal(unname(X[, colnames(X)]),
+               unname(make_design(d, c('A', 'Z1', 'Z2'), 'pCox.int5')$X[, colnames(X)]))
+  expect_equal(pcox_penalty_factor(X, 'pCox.int5.def'), ifelse(attr(X, 'var') == 'A', 0, 1))
+  # the arguments of cv.glmnet(): no nlambda or lambda.min.ratio, 10 folds
+  rec = new.env()
+  trace(glmnet::cv.glmnet, bquote({assign('nfolds', nfolds, envir = .(rec))
+                                   assign('args', names(list(...)), envir = .(rec))}),
+        print = FALSE, where = asNamespace('glmnet'))
+  on.exit(untrace(glmnet::cv.glmnet, where = asNamespace('glmnet')), add = TRUE)
+  suppressWarnings(fit_hazard(d, d$Q, d$X1, d$delta1, rep(1, nrow(d)), c('A', 'Z1', 'Z2'),
+                              'pCox.int5.def'))
+  expect_equal(rec$nfolds, 10)
+  expect_false(any(c('nlambda', 'lambda.min.ratio') %in% rec$args))
+  suppressWarnings(fit_hazard(d, d$Q, d$X1, d$delta1, rep(1, nrow(d)), c('A', 'Z1', 'Z2'),
+                              'pCox.int'))
+  expect_equal(rec$nfolds, 5)
+  expect_true(all(c('nlambda', 'lambda.min.ratio') %in% rec$args))
+})
+
+test_that("pCox.cross5.def has the pCox.cross5 columns and uses the cv.glmnet defaults", {
+  set.seed(26)
+  d = sim_data_trunc(n = 300)$dat
+  d$T1 = d$X1
+  X = make_design(d, c('A', 'Z1', 'Z2'), 'pCox.cross5.def')$X
+  expect_equal(ncol(X), 46)
+  expect_equal(unname(X[, colnames(X)]),
+               unname(make_design(d, c('A', 'Z1', 'Z2'), 'pCox.cross5')$X[, colnames(X)]))
+  expect_equal(colnames(X), colnames(make_design(d, c('A', 'Z1', 'Z2'), 'pCox.cross5')$X))
+  expect_equal(ncol(make_design(d, c('A', 'Z1', 'Z2', 'T1'), 'pCox.cross5.def')$X), 106)
+  expect_equal(pcox_penalty_factor(X, 'pCox.cross5.def'), ifelse(attr(X, 'var') == 'A', 0, 1))
+  rec = new.env()
+  trace(glmnet::cv.glmnet, bquote({assign('nfolds', nfolds, envir = .(rec))
+                                   assign('args', names(list(...)), envir = .(rec))}),
+        print = FALSE, where = asNamespace('glmnet'))
+  on.exit(untrace(glmnet::cv.glmnet, where = asNamespace('glmnet')), add = TRUE)
+  suppressWarnings(fit_hazard(d, d$Q, d$X1, d$delta1, rep(1, nrow(d)), c('A', 'Z1', 'Z2'),
+                              'pCox.cross5.def'))
+  expect_equal(rec$nfolds, 10)
+  expect_false(any(c('nlambda', 'lambda.min.ratio') %in% rec$args))
+})
+
+test_that("pCox.lin7 has 7-df splines and the products of pairs of variables", {
+  set.seed(22)
+  d = sim_data_trunc(n = 300)$dat
+  d$T1 = d$X1
+  X = make_design(d, c('A', 'Z1', 'Z2'), 'pCox.lin7')$X
+  expect_equal(ncol(X), 1 + 7 + 7 + 3)
+  expect_equal(colnames(X)[16:18], c('A:Z1', 'A:Z2', 'Z1:Z2'))
+  expect_equal(unname(X[, 'A:Z1']), d$A*d$Z1)
+  expect_equal(pcox_penalty_factor(X, 'pCox.lin7'), ifelse(attr(X, 'var') == 'A', 0, 1))
+  X3 = make_design(d, c('A', 'Z1', 'Z2', 'T1'), 'pCox.lin7')$X
+  expect_equal(ncol(X3), 1 + 7*3 + 6)
+  fit = suppressWarnings(causalAIPWtrunc(d, covars = c('Z1', 'Z2'), time_interest = c(1.5, 2),
+          time1_interest = 1.5, PS_model = 'logit', trunc_model = 'pCox.lin7',
+          time_model = 'pCox.lin7', n_boot = 0))
+  expect_true(all(is.finite(as.matrix(fit$est[, -1]))))
+})
+
+test_that("boot_freeze_tuning reuses the tuning of the original fit in the bootstrap", {
+  set.seed(23)
+  d = sim_data_trunc(n = 300)$dat
+  # fit_hazard() with lambda_fix gives the fit at that penalty without CV
+  fit_cv = suppressWarnings(fit_hazard(d, d$Q, d$X1, d$delta1, rep(1, nrow(d)),
+                                       c('A', 'Z1', 'Z2'), 'pCox'))
+  expect_true(is.finite(fit_cv$lambda))
+  fit_fix = suppressWarnings(fit_hazard(d, d$Q, d$X1, d$delta1, rep(1, nrow(d)),
+                                        c('A', 'Z1', 'Z2'), 'pCox', lambda_fix = fit_cv$lambda))
+  expect_equal(fit_fix$lambda, fit_cv$lambda)
+  # close but not equal: at the top of its path, glmnet reports the ridge coefficients
+  # of the penalized columns as 0, while the refit gives the ridge solution there
+  expect_equal(fit_fix$beta, fit_cv$beta, tolerance = 0.05)
+  expect_true(is.na(fit_hazard(d, d$Q, d$X1, d$delta1, rep(1, nrow(d)),
+                               c('A', 'Z1', 'Z2'), 'Cox')$lambda))
+  # the point estimate is unchanged, and cv.glmnet runs only on the original sample
+  rec = new.env(); rec$n = 0
+  trace(glmnet::cv.glmnet, bquote(assign('n', get('n', envir = .(rec)) + 1, envir = .(rec))),
+        print = FALSE, where = asNamespace('glmnet'))
+  on.exit(untrace(glmnet::cv.glmnet, where = asNamespace('glmnet')), add = TRUE)
+  run = function(freeze) suppressWarnings(causalAIPWtrunc(
+    d, covars = c('Z1', 'Z2'), time_interest = 2, time1_interest = 1.5,
+    PS_model = 'logit', trunc_model = 'pCox', time_model = 'pCox',
+    n_boot = 2, boot_raw = TRUE, seed = 5, boot_freeze_tuning = freeze))
+  a = run(FALSE); n_a = rec$n; rec$n = 0
+  b = run(TRUE); n_b = rec$n
+  expect_equal(a$est, b$est)
+  # 4 pCox fits (G, Lambda1, Lambda2, Lambda3) in each of the 5 folds
+  expect_equal(n_b, 20)
+  expect_equal(n_a, 60)
+  expect_true(all(is.finite(as.matrix(b$est_se[, -(1:2)]))))
+  expect_error(run('yes'), 'boot_freeze_tuning should be TRUE or FALSE')
+})
