@@ -69,14 +69,14 @@ terminal event is observed at \code{X2}.}
 nuisance models.}
 
 \item{estimand}{Character vector, one or more of \code{"all"}, \code{"CIF1"},
-\code{"CIF2"}, \code{"CIF3"}, \code{"CIF3_conditional"}.}
+\code{"CIF2"}, \code{"CDF"}, \code{"CIF3_conditional"}.}
 
 \item{time_interest}{Optional numeric vector of time points at which to evaluate the
-estimands (\eqn{t_2} for \code{"CIF3"}); nonpositive values are dropped. If
+estimands (\eqn{t_2} for \code{"CDF"}); nonpositive values are dropped. If
 \code{NULL}, all unique observed time points are used.}
 
 \item{time1_interest}{Numeric vector of non-terminal event times, \eqn{t_1} for
-\code{"CIF3"} and the conditioning times for \code{"CIF3_conditional"}. Required
+\code{"CDF"} and the conditioning times for \code{"CIF3_conditional"}. Required
 for both.}
 
 \item{PS_model}{Character scalar, the propensity score model: \code{"logit"}
@@ -264,16 +264,16 @@ Supported estimands are
 \itemize{
 \item \code{"CIF1"}: risk of the non-terminal event,
 \item \code{"CIF2"}: risk of the terminal event without the non-terminal event,
-\item \code{"CIF3"}: the joint CIF
-\eqn{\mathrm{CIF}_3^a(t_1, t_2) = P(T_1^a \le t_1, T_1^a < T_2^a \le t_2)}, the
+\item \code{"CDF"}: the bivariate CDF
+\eqn{\mathrm{CDF}^a(t_1, t_2) = P(T_1^a \le t_1, T_1^a < T_2^a \le t_2)}, the
 risk of the terminal event by \eqn{t_2} following the non-terminal event by
 \eqn{t_1}, with \eqn{t_1} in \code{time1_interest} and \eqn{t_2} in
 \code{time_interest} (for \eqn{t_1 > t_2} it equals
-\eqn{\mathrm{CIF}_3^a(t_2, t_2)}), under the marginal Markov assumption,
+\eqn{\mathrm{CDF}^a(t_2, t_2)}), under the marginal Markov assumption,
 \item \code{"CIF3_conditional"}: risk of the terminal event by \eqn{t} in
 \code{time_interest} given the non-terminal event at \code{time1_interest},
 under the marginal Markov assumption,
-\item \code{"all"}: \code{"CIF1"}, \code{"CIF2"} and \code{"CIF3"}.
+\item \code{"all"}: \code{"CIF1"}, \code{"CIF2"} and \code{"CDF"}.
 }
 }
 \examples{

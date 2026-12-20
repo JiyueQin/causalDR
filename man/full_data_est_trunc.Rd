@@ -34,14 +34,14 @@ event time under \eqn{a = 1}.}
 time under \eqn{a = 1}.}
 
 \item{estimand}{Character vector, one or more of \code{"all"}, \code{"CIF1"},
-\code{"CIF2"}, \code{"CIF3"}, \code{"CIF3_conditional"}; \code{"all"} stands for
-\code{"CIF1"}, \code{"CIF2"} and \code{"CIF3"}.}
+\code{"CIF2"}, \code{"CDF"}, \code{"CIF3_conditional"};
+\code{"all"} stands for \code{"CIF1"}, \code{"CIF2"} and \code{"CDF"}.}
 
 \item{time_interest}{Numeric vector of time points at which to evaluate the
-estimands (\eqn{t_2} for \code{"CIF3"}); nonpositive values are dropped.}
+estimands (\eqn{t_2} for \code{"CDF"}); nonpositive values are dropped.}
 
 \item{time1_interest}{Numeric vector of non-terminal event times, \eqn{t_1} for
-\code{"CIF3"} and the conditioning times for \code{"CIF3_conditional"}. Required
+\code{"CDF"} and the conditioning times for \code{"CIF3_conditional"}. Required
 for both.}
 
 \item{add_contrast}{Logical scalar; if \code{TRUE}, also reports risk differences
@@ -67,9 +67,9 @@ returned by \code{\link{sim_data_trunc}}.
 With \eqn{N} subjects in the full data, the estimators are the empirical probabilities
 \deqn{\widehat{\mathrm{CIF}}_1^a(t) = N^{-1}\sum_i 1(T_{1i}^a \le t), \quad
       \widehat{\mathrm{CIF}}_2^a(t) = N^{-1}\sum_i 1(T_{1i}^a = \infty, T_{2i}^a \le t).}
-Under the marginal Markov assumption, the joint CIF
-\eqn{\mathrm{CIF}_3^a(t_1, t_2) = P(T_1^a \le t_1, T_1^a < T_2^a \le t_2)} is estimated by
-\deqn{\widehat{\mathrm{CIF}}_3^a(t_1, t_2) = N^{-1}\sum_i 1\{T_{1i}^a \le \min(t_1, t_2)\}
+Under the marginal Markov assumption, the bivariate CDF
+\eqn{\mathrm{CDF}^a(t_1, t_2) = P(T_1^a \le t_1, T_1^a < T_2^a \le t_2)} is estimated by
+\deqn{\widehat{\mathrm{CDF}}{}^a(t_1, t_2) = N^{-1}\sum_i 1\{T_{1i}^a \le \min(t_1, t_2)\}
       [1 - \exp\{\hat\Lambda_3^a(T_{1i}^a) - \hat\Lambda_3^a(t_2)\}],}
 and the conditional CIF by
 \eqn{\widehat{\mathrm{CIF}}_{3,\mathrm{conditional}}^a(t \mid t_1) = 1 - \exp\{\hat\Lambda_3^a(t_1) - \hat\Lambda_3^a(t)\}}

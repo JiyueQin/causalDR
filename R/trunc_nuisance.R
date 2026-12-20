@@ -849,6 +849,10 @@ predict_PS_trunc = function(PS_fit, dat_predict, Zs, model){
 #'   * `S_D_X3tilde`: `n_pred x m` numeric matrix, `S_D(X3_tilde(t) - Q | A)`, with
 #'     `X3_tilde(t) = max{X1, min(X2, t)}`, used only for the augmentation terms of
 #'     `Lambda_3`;
+#'   * `S_D_X3tilde_t2` (only if `time_S_D` is given): `n_pred x length(time_S_D)`
+#'     numeric matrix, `S_D(X3_tilde(t2) - Q | A)` at `t2` in `time_S_D`, used only by
+#'     the direct estimator of the bivariate CDF (`CDF_direct_trunc()`), which needs it at
+#'     the exact time points of interest rather than at grid points;
 #'
 #'   where `S_D` is evaluated as `P(D >= t | A)` (see `eval_S_D()`) and bounded below
 #'   by `S_min`. Although `S_D` depends only on `A`, these quantities are stored per
@@ -857,7 +861,7 @@ predict_PS_trunc = function(PS_fit, dat_predict, Zs, model){
 #' @noRd
 nuisance_trunc_fit_predict = function(dat_train, dat_predict, grid, weights_train, Zs,
                                       PS_model, trunc_model, time_model,
-                                      S_min, G_min, tuning = NULL){
+                                      S_min, G_min, tuning = NULL, time_S_D = NULL){
   n_pred = nrow(dat_predict)
   m = length(grid)
   tau0 = max(grid) + 1
@@ -932,6 +936,14 @@ nuisance_trunc_fit_predict = function(dat_train, dat_predict, grid, weights_trai
   S_D_t = matrix(eval_S_D(S_D_fit, as.vector(t_mat - dat_predict$Q), A_mat), n_pred, m)
   X3_tilde = pmax(dat_predict$X1, pmin(dat_predict$X2, t_mat))
   S_D_X3tilde = matrix(eval_S_D(S_D_fit, as.vector(X3_tilde - dat_predict$Q), A_mat), n_pred, m)
+  # S_D(X3_tilde(t2) - Q | A) at the exact time points t2 in time_S_D, if requested
+  if (!is.null(time_S_D)) {
+    L = length(time_S_D)
+    X3_tilde_t2 = pmax(dat_predict$X1,
+                       pmin(dat_predict$X2, matrix(time_S_D, n_pred, L, byrow = T)))
+    S_D_X3tilde_t2 = matrix(eval_S_D(S_D_fit, as.vector(X3_tilde_t2 - dat_predict$Q),
+                                     rep(dat_predict$A, L)), n_pred, L)
+  }
 
   # Lambda1 and Lambda2 are returned in full for a = 0, 1, but Lambda3(t | u, a, Z)
   # also depends on T1 = u, so its full form would be an n_pred x m x m array per arm.
@@ -939,7 +951,7 @@ nuisance_trunc_fit_predict = function(dat_train, dat_predict, grid, weights_trai
   #   Lambda3(t | u, a, Z) = {B3(t) - B3(u)} exp{lp3(u, a, Z)},
   # with lp3 a list over a = 0, 1; trunc_aug_cpp() assembles the values it needs.
   # B3 is stored per subject because cross-fitting gives each fold its own baseline.
-  list(PS = PS,
+  out = list(PS = PS,
        G = G_grid,
        Lambda1 = Lambda1, Lambda2 = Lambda2,
        lp3 = lp3,
@@ -951,6 +963,8 @@ nuisance_trunc_fit_predict = function(dat_train, dat_predict, grid, weights_trai
                      Lambda1 = lambda_cause[1], Lambda2 = lambda_cause[2],
                      Lambda3 = Lambda3_fit$lambda,
                      trees = if (PS_model == 'gbm') PS_fit$best_tree else NA_real_))
+  if (!is.null(time_S_D)) out$S_D_X3tilde_t2 = pmax(S_D_X3tilde_t2, S_min)
+  out
 }
 
 
@@ -982,6 +996,8 @@ nuisance_trunc_fit_predict = function(dat_train, dat_predict, grid, weights_trai
 #' @param G_min Numeric scalar in `(0, 1)`, lower bound of `G`, as in
 #'   `nuisance_trunc_fit_predict()`.
 #' @param silent Logical scalar; if `TRUE`, suppresses progress messages.
+#' @param time_S_D Optional numeric vector of time points `t2` at which
+#'   `S_D(X3_tilde(t2) - Q | A)` is also returned, see `nuisance_trunc_fit_predict()`.
 #' @return The list returned by `nuisance_trunc_fit_predict()` for all `n` subjects,
 #'   in the order of the rows of `data`, with `PS` clipped, and the additional element
 #'   `runtime`, a `difftime` object.
@@ -990,7 +1006,7 @@ nuisance_trunc = function(data, grid, weights, Zs,
                           PS_model = 'logit', trunc_model = 'Cox', time_model = 'Cox',
                           crossfit = F, k = 5, shuffle = T,
                           PS_min = 0.1, S_min = 0.05, G_min = 0.01, silent = T,
-                          tuning = NULL){
+                          tuning = NULL, time_S_D = NULL){
   start_time = Sys.time()
   n = nrow(data)
 
@@ -998,7 +1014,7 @@ nuisance_trunc = function(data, grid, weights, Zs,
     if (!silent) message('Fitting nuisance models on the whole sample')
     nuisance = nuisance_trunc_fit_predict(data, data, grid, weights, Zs,
                                       PS_model, trunc_model, time_model, S_min, G_min,
-                                      tuning)
+                                      tuning, time_S_D)
     nuisance$tuning = list(nuisance$tuning)
   } else {
     if (!'.subject' %in% names(data)) {
@@ -1019,7 +1035,7 @@ nuisance_trunc = function(data, grid, weights, Zs,
                                  dat_predict = data[infold, , drop = F], grid,
                                  weights_train = weights[!infold], Zs,
                                  PS_model, trunc_model, time_model, S_min, G_min,
-                                 tuning)
+                                 tuning, time_S_D)
     })
     # the tuning of each fold, a list over the folds; not stacked below
     tuning_folds = map(fold_ls, ~.x$tuning)

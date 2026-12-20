@@ -15,10 +15,10 @@ test_that("full_data_est_trunc matches hand calculations", {
   # Lambda3 jumps 1/2 at u = 2.5 (both at risk) and 1/1 at u = 3
   expect_equal(est$est_CIF3_conditional_0, c(0, 0, 1 - exp(-1.5)))
   expect_equal(est$est_CIF3_conditional_1, c(0, 0, 0))
-  # joint CIF3(1.5, t2): only T1 = 1 <= min(1.5, t2), with weight 1/N = 1/4 and
+  # joint CDF(1.5, t2): only T1 = 1 <= min(1.5, t2), with weight 1/N = 1/4 and
   # 1 - exp{Lambda3(1) - Lambda3(t2)} = 0, 0, 1 - exp(-1.5) at t2 = 1, 2, 3
-  expect_equal(est$est_CIF3_0, c(0, 0, (1 - exp(-1.5))/4))
-  expect_equal(est$est_CIF3_1, c(0, 0, 0))
+  expect_equal(est$est_CDF_0, c(0, 0, (1 - exp(-1.5))/4))
+  expect_equal(est$est_CDF_1, c(0, 0, 0))
   expect_equal(est$est_CIF2_diff, est$est_CIF2_1 - est$est_CIF2_0)
 })
 
@@ -74,7 +74,7 @@ test_that("full data estimates are close to the true values of sim_data_trunc", 
   #   CIF1^a(t) = CIF2^a(t) = [1 - exp{-2 Lambda_0^a(t - T_min)}]/2,
   #   CIF3_conditional^a(t | t1) = 1 - exp{Lambda_0^a(t1 - T_min) - Lambda_0^a(t - T_min)},
   #     t > t1,
-  #   joint CIF3^a(t1, t2) = [1 - exp{-2 L(m)}]/2 - exp{-L(t2)} [1 - exp{-L(m)}],
+  #   joint CDF^a(t1, t2) = [1 - exp{-2 L(m)}]/2 - exp{-L(t2)} [1 - exp{-L(m)}],
   #     with L(t) = Lambda_0^a(t - T_min) (0 for t < T_min) and m = min(t1, t2),
   #     from integrating exp{-2 L(u)} dL(u) [1 - exp{L(u) - L(t2)}] over u <= m
   L0 = list(function(t) 0.2*t, function(t) 0.3*t)
@@ -101,7 +101,24 @@ test_that("full data estimates are close to the true values of sim_data_trunc", 
       expect_lt(max(abs(est[[paste0('est_CIF2_', a)]] - truth12)), 0.01)
       expect_lt(max(abs(est[[paste0('est_CIF3_conditional_', a)]] - truth3c)), 0.01)
       expect_equal(est[[paste0('est_CIF3_conditional_', a)]][1], 0)
-      expect_lt(max(abs(est[[paste0('est_CIF3_', a)]] - truth3)), 0.01)
+      expect_lt(max(abs(est[[paste0('est_CDF_', a)]] - truth3)), 0.01)
     }
   }
+})
+
+test_that("full_data_est_trunc computes the direct joint CDF without the Markov assumption", {
+  full = data.frame(T1_0 = c(1, 2, Inf, Inf), T2_0 = c(3, 2.5, 1.5, 4),
+                    T1_1 = Inf, T2_1 = c(1, 2, 3, 4))
+  est = full_data_est_trunc_dev(full, estimand = 'CDF_direct', time_interest = c(1, 2, 3),
+                                time1_interest = c(1.5, 5))
+  # 1(T1 <= min(t1, t2), T1 < T2 <= t2): only the first subject, at t2 = 3, for t1 = 1.5,
+  # and also the second subject (T1 = 2, T2 = 2.5) at t2 = 3 for t1 = 5
+  expect_equal(est$est_CDF_direct_0.T1.1, c(0, 0, 0.25))
+  expect_equal(est$est_CDF_direct_0.T1.2, c(0, 0, 0.5))
+  expect_equal(est$est_CDF_direct_1.T1.1, c(0, 0, 0))
+  # the exported version does not offer the direct estimator
+  expect_error(full_data_est_trunc(full, estimand = 'CDF_direct', time_interest = 3,
+                                   time1_interest = 1.5),
+               'should be one or some of the following: all, CIF1, CIF2, CDF, CIF3_conditional$')
+  expect_identical(formals(full_data_est_trunc), formals(full_data_est_trunc_dev))
 })

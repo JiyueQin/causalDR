@@ -30,7 +30,7 @@ test_that("T_min shifts the event times", {
   L0 = list(function(t) 0.2*t, function(t) 0.3*t)
   for (a in 0:1){
     expect_equal(est[[paste0('est_CIF1_', a)]][1], 0)
-    expect_equal(est[[paste0('est_CIF3_', a)]][1], 0)
+    expect_equal(est[[paste0('est_CDF_', a)]][1], 0)
     truth12 = (1 - exp(-2*L0[[a + 1]](3 - 1)))/2
     truth3c = 1 - exp(L0[[a + 1]](1.5 - 1) - L0[[a + 1]](3 - 1))
     expect_equal(est[[paste0('est_CIF1_', a)]][2], truth12, tolerance = 0.1)

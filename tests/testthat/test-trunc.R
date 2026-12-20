@@ -183,20 +183,20 @@ test_that('CIF_from_dLambda computes the CIFs from the hazard jumps', {
   expect_equal(out$est_CIF1_0, c(0.1, 0.1 + S1*0.2))
   expect_equal(out$est_CIF2_1, c(0.05, 0.05 + S1*0.1))
   expect_equal(out$est_CIF3_conditional_0, c(0, 1 - exp(-0.4)))
-  # joint CIF3(1, t2): dCIF1(1) = 0.1 times 1 - exp{Lambda3(1) - Lambda3(t2)}
-  expect_equal(out$est_CIF3_0, c(0, 0.1*(1 - exp(-0.4))))
+  # joint CDF(1, t2): dCIF1(1) = 0.1 times 1 - exp{Lambda3(1) - Lambda3(t2)}
+  expect_equal(out$est_CDF_0, c(0, 0.1*(1 - exp(-0.4))))
   expect_equal(out$est_CIF1_diff, c(0, 0))
-  # 'all' gives CIF1, CIF2 and CIF3 only
+  # 'all' gives CIF1, CIF2 and CDF only
   out_all = CIF_from_dLambda(list(dL, dL), grid_k = c(1, 2), time_interest = c(1, 2),
                              time1_interest = 1, estimand = 'all', add_contrast = F)
-  expect_named(out_all, c('time', paste0('est_CIF', rep(1:3, each = 2), '_', 0:1)))
-  # for t1 > t2, CIF3(t1, t2) equals CIF3(t2, t2)
+  expect_named(out_all, c('time', paste0('est_', rep(c('CIF1', 'CIF2', 'CDF'), each = 2), '_', 0:1)))
+  # for t1 > t2, CDF(t1, t2) equals CDF(t2, t2)
   out_t1 = CIF_from_dLambda(list(dL, dL), grid_k = c(1, 2), time_interest = c(1, 2),
-                            time1_interest = c(1, 2, 5), estimand = 'CIF3', add_contrast = F)
-  expect_equal(out_t1$est_CIF3_0.T1.3, c(out_t1$est_CIF3_0.T1.1[1], out_t1$est_CIF3_0.T1.2[2]))
-  # CIF3 is nondecreasing in t1 and at most CIF1(t1)
-  expect_true(all(out_t1$est_CIF3_0.T1.2 >= out_t1$est_CIF3_0.T1.1))
-  expect_true(all(out_t1$est_CIF3_0.T1.1 <= out$est_CIF1_0[1]))
+                            time1_interest = c(1, 2, 5), estimand = 'CDF', add_contrast = F)
+  expect_equal(out_t1$est_CDF_0.T1.3, c(out_t1$est_CDF_0.T1.1[1], out_t1$est_CDF_0.T1.2[2]))
+  # CDF is nondecreasing in t1 and at most CIF1(t1)
+  expect_true(all(out_t1$est_CDF_0.T1.2 >= out_t1$est_CDF_0.T1.1))
+  expect_true(all(out_t1$est_CDF_0.T1.1 <= out$est_CIF1_0[1]))
 })
 
 test_that('CIF_from_dLambda caps the CIFs at 1 - CIF_epsilon', {
@@ -207,8 +207,8 @@ test_that('CIF_from_dLambda caps the CIFs at 1 - CIF_epsilon', {
                          add_contrast = F, CIF_epsilon = 1e-6)
   expect_equal(out$est_CIF2_0, c(1, 1) - 1e-6)
   expect_equal(out$est_CIF3_conditional_1, c(0, 1 - 1e-6))
-  # no non-terminal events, so the joint CIF3 is 0
-  expect_equal(out$est_CIF3_1, c(0, 0))
+  # no non-terminal events, so the joint CDF is 0
+  expect_equal(out$est_CDF_1, c(0, 0))
   expect_equal(out$est_CIF1_0, c(0, 0))
   # the log-log transformation is finite, and also applied to CIF3_conditional
   trans = transform_est(out)
@@ -223,7 +223,7 @@ test_that('causalAIPWtrunc returns valid estimates', {
                         time1_interest = 1.5, add_IPW = T, add_naive_est = T,
                         name = 'myAIPW', n_boot = 0)
   expect_equal(unique(fit$est$method), c('myAIPW', 'IPW', 'naive'))
-  expect_named(fit$est, c('method', 'time', paste0('est_CIF', rep(1:3, each = 2), '_', 0:1)))
+  expect_named(fit$est, c('method', 'time', paste0('est_', rep(c('CIF1', 'CIF2', 'CDF'), each = 2), '_', 0:1)))
   CIF = as.matrix(fit$est[, -(1:2)])
   expect_true(all(CIF >= 0 & CIF <= 1))
   expect_named(fit$dLambda, c('myAIPW', 'IPW', 'naive'))
@@ -623,4 +623,95 @@ test_that("boot_freeze_tuning reuses the tuning of the original fit in the boots
   expect_equal(n_a, 60)
   expect_true(all(is.finite(as.matrix(b$est_se[, -(1:2)]))))
   expect_error(run('yes'), 'boot_freeze_tuning should be TRUE or FALSE')
+})
+
+test_that('CDF_direct_trunc matches a brute-force evaluation of its formula', {
+  set.seed(11)
+  n = 6; m = 8
+  grid = seq_len(m)
+  data = data.frame(Q = c(1, 2, 1, 3, 1, 2), X1 = c(3, 4, 6, 5, 2, 7),
+                    X2 = c(5, 4, 8, 7, 2, 7), delta1 = c(1, 0, 1, 1, 0, 1),
+                    delta2 = c(1, 1, 0, 1, 0, 0), A = c(1, 1, 0, 1, 1, 0))
+  data$Delta = data$delta1 + (1 - data$delta1)*data$delta2
+  cum = function(lo, hi) row_cumsum(matrix(runif(n*m, lo, hi), n))
+  time_interest = c(4.5, 7)
+  time1_interest = c(3, 5)
+  nuisance = list(PS = runif(n, 0.3, 0.7),
+                  G = t(apply(matrix(runif(n*m, 0.3, 1), n), 1, sort)),
+                  Lambda1 = list(cum(0, 0.1), cum(0, 0.1)),
+                  Lambda2 = list(cum(0, 0.05), cum(0, 0.05)),
+                  lp3 = list(matrix(rnorm(n*m, 0, 0.3), n), matrix(rnorm(n*m, 0, 0.3), n)),
+                  B3 = matrix(cumsum(runif(m, 0, 0.3)), n, m, byrow = T),
+                  S_D_X1 = runif(n, 0.6, 1),
+                  S_D_X3tilde_t2 = matrix(runif(n*2, 0.5, 1), n, 2))
+  S_min = 0.05; G_min = 0.01
+  out = CDF_direct_trunc(data, grid, nuisance, a = 1, time_interest, time1_interest,
+                          weights = rep(1, n), S_min = S_min, G_min = G_min)
+
+  S1 = exp(-nuisance$Lambda1[[2]] - nuisance$Lambda2[[2]])
+  S_obs = exp(-nuisance$Lambda1[[1]] - nuisance$Lambda2[[1]])
+  S_obs[data$A == 1, ] = S1[data$A == 1, ]
+  for (l1 in seq_along(time1_interest)) for (l2 in seq_along(time_interest)){
+    t2 = time_interest[l2]
+    t1 = min(time1_interest[l1], t2)
+    num = den = 0
+    for (i in 1:n){
+      # K(s | 1, Z_i) = sum_{u <= s} S(u-) dLambda1(u) [1 - exp{-Lambda3(t2 | u)}]
+      K = function(s) sum(map_dbl(grid[grid <= min(s, t1)], function(u){
+        S_minus = if (u > 1) S1[i, u - 1] else 1
+        dL1 = nuisance$Lambda1[[2]][i, u] - if (u > 1) nuisance$Lambda1[[2]][i, u - 1] else 0
+        B3_t2 = nuisance$B3[i, max(grid[grid <= t2])]
+        S_minus*dL1*(1 - exp(-(B3_t2 - nuisance$B3[i, u])*exp(nuisance$lp3[[2]][i, u])))
+      }))
+      S = function(v) max(S_obs[i, v], S_min)
+      G = function(v) max(nuisance$G[i, v], G_min)
+      dG = function(v) nuisance$G[i, v] - if (v > 1) nuisance$G[i, v - 1] else 0
+      v_seq = grid[grid >= data$Q[i] & grid < data$X1[i]]
+      m2 = (1 - S_obs[i, data$Q[i]])/(S(data$Q[i])*G(data$Q[i])) -
+        sum(map_dbl(v_seq, ~(1 - S_obs[i, .x])*dG(.x)/(S(.x)*G(.x)^2)))
+      m5 = K(data$Q[i])/(S(data$Q[i])*G(data$Q[i])) -
+        sum(map_dbl(v_seq, ~K(.x)*dG(.x)/(S(.x)*G(.x)^2)))
+      early = data$delta1[i] == 1 && data$X1[i] <= t1
+      phi = early*data$delta2[i]*(data$X1[i] < data$X2[i] && data$X2[i] <= t2)
+      Delta_c = data$Delta[i]*(1 - early*(1 - data$delta2[i])*(data$X2[i] <= t2))
+      w = Delta_c/(if (early) nuisance$S_D_X3tilde_t2[i, l2] else nuisance$S_D_X1[i])
+      I = data$A[i]/nuisance$PS[i]
+      Wc = 1/G(data$X1[i]) + m2
+      num = num + w*(I*(phi/G(data$X1[i]) + m5) + (1 - I)*K(t1)*Wc)
+      den = den + w*Wc
+    }
+    expect_equal(out$AIPW[[l1]][l2], num/den)
+  }
+})
+
+test_that('causalAIPWtrunc returns the direct CDF estimates', {
+  set.seed(12)
+  dat = sim_data_trunc(n = 300)$dat
+  fit = causalAIPWtrunc_dev(dat, covars = c('Z1', 'Z2'), estimand = c('CDF', 'CDF_direct'),
+                            time_interest = c(2, 3), time1_interest = c(1.5, 2.5),
+                            add_IPW = T, add_naive_est = T, n_boot = 0)
+  direct = as.matrix(fit$est[fit$est$method != 'naive', grep('CDF_direct', names(fit$est))])
+  expect_equal(ncol(direct), 4)
+  expect_true(all(direct >= 0 & direct <= 1))
+  expect_true(all(is.na(fit$est[fit$est$method == 'naive', grep('CDF_direct', names(fit$est))])))
+  # the data are Markov, so the direct and plug-in AIPW estimates are close
+  aipw = fit$est[fit$est$method == 'AIPWtrunc', ]
+  expect_lt(max(abs(aipw$est_CDF_direct_0.T1.1 - aipw$est_CDF_0.T1.1)), 0.1)
+  # the bootstrap runs with the direct estimates
+  fit_boot = causalAIPWtrunc_dev(dat, covars = c('Z1', 'Z2'), estimand = 'CDF_direct',
+                                 time_interest = 3, time1_interest = 2, n_boot = 3, seed = 1)
+  expect_true(all(is.finite(fit_boot$est_se$lower)))
+  # the exported version does not offer the direct estimator, and otherwise gives the
+  # same results as the development version, with its own call
+  expect_error(causalAIPWtrunc(dat, covars = c('Z1', 'Z2'), estimand = 'CDF_direct',
+                               time_interest = 3, time1_interest = 2, n_boot = 0),
+               'should be one or some of the following: all, CIF1, CIF2, CDF, CIF3_conditional$')
+  expect_identical(formals(causalAIPWtrunc), formals(causalAIPWtrunc_dev))
+  fit_pub = causalAIPWtrunc(dat, covars = c('Z1', 'Z2'), time_interest = c(2, 3),
+                            time1_interest = 1.5, n_boot = 3, seed = 2)
+  fit_dev = causalAIPWtrunc_dev(dat, covars = c('Z1', 'Z2'), time_interest = c(2, 3),
+                                time1_interest = 1.5, n_boot = 3, seed = 2)
+  expect_equal(fit_pub$est, fit_dev$est)
+  expect_equal(fit_pub$est_se, fit_dev$est_se)
+  expect_equal(as.character(fit_pub$call[[1]]), 'causalAIPWtrunc')
 })
